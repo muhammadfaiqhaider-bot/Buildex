@@ -43,12 +43,17 @@ WhatsApp messages.
 All persistence access happens in the main process. The renderer must not import Node or SQLite
 modules. Customer data and provider credentials are not returned as an arbitrary service API.
 
-## Messaging provider
+## Messaging providers
 
-The default provider is `mock`. The UI and logs identify mock delivery clearly. Mock sends are
-not real WhatsApp deliveries.
+The zero-cost default uses Baileys, an unofficial open-source WhatsApp Web integration. Open
+**Settings > Messaging provider**, select **Connect with QR**, and scan the code with WhatsApp on
+your phone. Sessions are stored locally in the application data directory.
 
-To enable the official WhatsApp Cloud API, set these environment variables before starting Electron:
+Baileys is not the official WhatsApp Business Platform. WhatsApp may change compatibility or restrict
+accounts. Do not use the integration to evade limits or send unsolicited messages.
+
+The optional official WhatsApp Cloud API remains available in Settings. To configure it through
+environment variables instead:
 
 ```text
 WHATSAPP_PHONE_NUMBER_ID=<your phone number ID>

@@ -29,6 +29,12 @@ export type IpcChannel =
   | 'buildex:provider:webhook';
   | 'buildex:provider:status'
   | 'buildex:provider:configure';
+  | 'buildex:whatsapp:status'
+  | 'buildex:whatsapp:connect'
+  | 'buildex:whatsapp:disconnect';
+  | 'buildex:database:backup'
+  | 'buildex:database:integrity';
+  | 'buildex:database:restore';
 
 export interface BuildexApi {
   invoke<T>(channel: IpcChannel, payload?: unknown): Promise<Result<T>>;

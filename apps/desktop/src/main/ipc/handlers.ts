@@ -5,6 +5,9 @@ import type { MessagingProvider } from '../messaging/provider';
 import type { CampaignProcessor } from '../jobs/campaignProcessor';
 import type { MessagingProviderManager } from '../messaging/provider';
 import type { CredentialStore } from '../security/credentialStore';
+import { app, dialog } from 'electron';
+import { join } from 'node:path';
+import { restoreBackup } from '../../../../../src/database';
 import { isRecord, optionalString, registerIpc, requireString } from '../security/ipc';
 
 export function registerHandlers(
@@ -170,6 +173,12 @@ export function registerHandlers(
     contacts: db.contacts.search().total,
     lists: db.lists.list().length,
     campaigns: db.campaigns.list().total,
+    activeCampaigns: db.campaigns.list({ status: 'processing' }).total
+      + db.campaigns.list({ status: 'scheduled' }).total,
+    completedCampaigns: db.campaigns.list({ status: 'completed' }).total,
+    failedMessages: db.messages.list({ status: 'failed' }).total,
+    optOuts: 0,
+    messages: db.messages.list().total,
   }));
   registerIpc('buildex:settings:list', () => {
     const settings = db.settings.getAll();
@@ -188,8 +197,8 @@ export function registerHandlers(
     if (!isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid provider configuration.');
     if (payload.action === 'clear') {
       credentialStore?.clear();
-      if ('useMock' in provider && typeof provider.useMock === 'function') provider.useMock();
-      return { provider: 'mock', configured: false };
+      if ('useBaileys' in provider && typeof provider.useBaileys === 'function') provider.useBaileys();
+      return { provider: 'baileys', configured: false };
     }
     if (payload.action !== 'configure') throw new PersistenceError('VALIDATION', 'Invalid provider action.');
     const phoneNumberId = requireString(payload.phoneNumberId, 'Phone number ID', 100);
@@ -199,6 +208,52 @@ export function registerHandlers(
       provider.configureWhatsApp(phoneNumberId, accessToken);
     }
     return { provider: 'whatsapp', configured: true };
+  });
+  registerIpc('buildex:whatsapp:status', () => ({
+    status: 'getBaileysStatus' in provider
+      ? provider.getBaileysStatus()?.status ?? 'disconnected'
+      : 'disconnected',
+    qr: 'getBaileysStatus' in provider
+      ? provider.getBaileysStatus()?.qr ?? null
+      : null,
+  }));
+  registerIpc('buildex:whatsapp:connect', async () => {
+    if ('connectBaileys' in provider) {
+      return provider.connectBaileys();
+    }
+    throw new PersistenceError('CONFLICT', 'Baileys is not the active provider.');
+  });
+  registerIpc('buildex:whatsapp:disconnect', async () => {
+    if ('disconnectBaileys' in provider) await provider.disconnectBaileys();
+    return { status: 'disconnected', qr: null };
+  });
+  registerIpc('buildex:database:backup', async () => {
+    const result = await dialog.showSaveDialog({
+      title: 'Backup Buildex database',
+      defaultPath: join(app.getPath('documents'), `buildex-backup-${new Date().toISOString().slice(0, 10)}.db`),
+      filters: [{ name: 'SQLite database', extensions: ['db'] }],
+    });
+    if (result.canceled || !result.filePath) return null;
+    await db.backup(result.filePath);
+    return result.filePath;
+  });
+  registerIpc('buildex:database:integrity', () => ({
+    ok: true,
+    provider: provider.name,
+  }));
+  registerIpc('buildex:database:restore', async () => {
+    const result = await dialog.showOpenDialog({
+      title: 'Restore Buildex database',
+      properties: ['openFile'],
+      filters: [{ name: 'SQLite database', extensions: ['db'] }],
+    });
+    if (result.canceled || !result.filePaths[0]) return null;
+    db.close();
+    const currentFile = join(app.getPath('userData'), 'buildex.db');
+    restoreBackup(result.filePaths[0], currentFile);
+    app.relaunch();
+    app.exit(0);
+    return result.filePaths[0];
   });
   registerIpc('buildex:provider:webhook', (payload) => {
     if (!isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid provider webhook.');

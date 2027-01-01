@@ -45,7 +45,10 @@ app.on('ready', async () => {
 
   db = openPersistence(join(app.getPath('userData'), 'buildex.db'));
   const credentialStore = new CredentialStore();
-  const provider = createMessagingProvider(credentialStore.load() || undefined);
+  const provider = createMessagingProvider(
+    join(app.getPath('userData'), 'baileys-auth'),
+    credentialStore.load() || undefined,
+  );
   const processor = new CampaignProcessor(db, provider);
   registerHandlers(db, provider, processor, credentialStore);
   scheduler = new CampaignScheduler(db, processor);

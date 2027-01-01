@@ -22,16 +22,42 @@ export interface MessagingProvider {
   applyWebhook(payload: unknown): void;
 }
 
+export type WhatsAppConnectionStatus =
+  | 'disconnected'
+  | 'connecting'
+  | 'qr'
+  | 'connected'
+  | 'logged_out';
+
 export class MessagingProviderManager implements MessagingProvider {
   private active: MessagingProvider;
-  constructor(initial: MessagingProvider) {
+  private readonly sessionDir: string;
+  constructor(initial: MessagingProvider, sessionDir = '') {
     this.active = initial;
+    this.sessionDir = sessionDir;
   }
   get name(): string {
     return this.active.name;
   }
   configureWhatsApp(phoneNumberId: string, accessToken: string): void {
     this.active = new WhatsAppCloudProvider(phoneNumberId, accessToken);
+  }
+  configureBaileys(sessionDir: string): void {
+    this.active = new BaileysMessagingProvider(sessionDir);
+  }
+  useBaileys(): void {
+    this.active = new BaileysMessagingProvider(this.sessionDir);
+  }
+  getBaileysStatus(): { status: WhatsAppConnectionStatus; qr: string | null } | null {
+    return this.active instanceof BaileysMessagingProvider ? this.active.getStatus() : null;
+  }
+  async connectBaileys(): Promise<{ status: WhatsAppConnectionStatus; qr: string | null }> {
+    if (!(this.active instanceof BaileysMessagingProvider)) return { status: 'disconnected', qr: null };
+    await this.active.connect();
+    return this.active.getStatus();
+  }
+  async disconnectBaileys(): Promise<void> {
+    if (this.active instanceof BaileysMessagingProvider) await this.active.disconnect();
   }
   useMock(): void {
     this.active = new MockMessagingProvider();
@@ -50,6 +76,126 @@ export class MockMessagingProvider implements MessagingProvider {
     return { ok: true, providerMessageId: `mock_${request.idempotencyKey}`, mock: true };
   }
   applyWebhook(_payload: unknown): void {}
+}
+
+export class BaileysMessagingProvider implements MessagingProvider {
+    readonly name = 'baileys';
+    private socket: {
+      ev: {
+        on(event: 'creds.update', listener: () => Promise<void>): void;
+        on(event: 'connection.update', listener: (update: {
+          connection?: 'open' | 'close';
+          qr?: string;
+          lastDisconnect?: { error?: unknown };
+        }) => void): void;
+      };
+      sendMessage(jid: string, content: { text: string }): Promise<{ key?: { id?: string } }>;
+      logout(): Promise<void>;
+      end(error?: Error): void;
+    } | null = null;
+    private status: WhatsAppConnectionStatus = 'disconnected';
+    private qr: string | null = null;
+    private reconnectTimer: NodeJS.Timeout | null = null;
+    private reconnectAttempts = 0;
+    private readonly sessionDir: string;
+
+    constructor(sessionDir: string) {
+      this.sessionDir = sessionDir;
+    }
+
+    getStatus(): { status: WhatsAppConnectionStatus; qr: string | null } {
+      return { status: this.status, qr: this.qr };
+    }
+
+    async connect(): Promise<void> {
+      if (this.status === 'connected' || this.status === 'connecting' || this.status === 'qr') return;
+      this.status = 'connecting';
+      const [{ default: makeWASocket, useMultiFileAuthState, DisconnectReason, jidNormalizedUser }, QRCode] =
+        await Promise.all([
+          import('@whiskeysockets/baileys'),
+          import('qrcode'),
+        ] as const);
+      const { state, saveCreds } = await useMultiFileAuthState(this.sessionDir);
+      this.socket = makeWASocket({
+        auth: state,
+        printQRInTerminal: false,
+        browser: ['BUILDEX', 'Desktop', '1.0.0'],
+      }) as typeof this.socket;
+      this.socket!.ev.on('creds.update', saveCreds);
+      this.socket!.ev.on('connection.update', async (update: {
+        connection?: 'open' | 'close';
+        qr?: string;
+        lastDisconnect?: { error?: unknown };
+      }) => {
+        if (update.qr) {
+          this.status = 'qr';
+          this.qr = await QRCode.toDataURL(update.qr, { margin: 1, width: 320 });
+        }
+        if (update.connection === 'open') {
+          this.status = 'connected';
+          this.qr = null;
+          this.reconnectAttempts = 0;
+        }
+        if (update.connection === 'close') {
+          this.status = 'disconnected';
+          this.qr = null;
+          const error = update.lastDisconnect?.error as { output?: { statusCode?: number } } | undefined;
+          if (error?.output?.statusCode === DisconnectReason.loggedOut) {
+            this.status = 'logged_out';
+            return;
+          }
+          if (this.reconnectAttempts < 5) {
+            this.reconnectAttempts++;
+            const delay = 1000 * 2 ** (this.reconnectAttempts - 1);
+            this.reconnectTimer = setTimeout(() => void this.connect(), delay);
+          }
+        }
+      });
+    }
+
+    async disconnect(): Promise<void> {
+      if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+      if (this.socket) {
+        await this.socket.logout().catch(() => this.socket?.end(new Error('Disconnected')));
+        this.socket = null;
+      }
+      this.status = 'disconnected';
+      this.qr = null;
+    }
+
+    async send(request: SendRequest): Promise<ProviderResult> {
+      if (!this.socket || this.status !== 'connected') {
+        return {
+          ok: false,
+          code: 'not_connected',
+          message: 'WhatsApp is not connected. Scan the QR code in Settings.',
+          retryable: true,
+        };
+      }
+      try {
+        const [{ jidNormalizedUser }] = await Promise.all([import('@whiskeysockets/baileys')]);
+        const digits = request.recipient.replace(/\D/g, '');
+        const result = await this.socket.sendMessage(jidNormalizedUser(`${digits}@s.whatsapp.net`), {
+          text: request.templateName
+            ? `${request.templateName}\n${request.body}`
+            : request.body,
+        });
+        if (!result.key?.id) {
+          return { ok: false, code: 'no_message_id', message: 'WhatsApp did not return a message ID.', retryable: true };
+        }
+        return { ok: true, providerMessageId: result.key.id, mock: false };
+      } catch (error) {
+        return {
+          ok: false,
+          code: 'baileys_error',
+          message: error instanceof Error ? 'WhatsApp could not send the message.' : 'WhatsApp send failed.',
+          retryable: true,
+        };
+      }
+    }
+
+    applyWebhook(_payload: unknown): void {}
 }
 
 export class WhatsAppCloudProvider implements MessagingProvider {
@@ -106,11 +252,14 @@ export class WhatsAppCloudProvider implements MessagingProvider {
   applyWebhook(_payload: unknown): void {}
 }
 
-export function createMessagingProvider(credentials?: { phoneNumberId: string; accessToken: string }): MessagingProviderManager {
+export function createMessagingProvider(
+  sessionDir: string,
+  credentials?: { phoneNumberId: string; accessToken: string },
+): MessagingProviderManager {
   const phoneNumberId = credentials?.phoneNumberId || process.env.WHATSAPP_PHONE_NUMBER_ID;
   const accessToken = credentials?.accessToken || process.env.WHATSAPP_ACCESS_TOKEN;
   if (phoneNumberId && accessToken) {
-    return new MessagingProviderManager(new WhatsAppCloudProvider(phoneNumberId, accessToken));
+    return new MessagingProviderManager(new WhatsAppCloudProvider(phoneNumberId, accessToken), sessionDir);
   }
-  return new MessagingProviderManager(new MockMessagingProvider());
+  return new MessagingProviderManager(new BaileysMessagingProvider(sessionDir), sessionDir);
 }
