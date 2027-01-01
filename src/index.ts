@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { connect, verifyDatabaseFile } from './database';
+import { connect, verifyDatabaseFile, type Db } from './database';
 import { PersistenceError, fail } from './errors';
 import { CampaignRepository } from './repositories/campaigns';
 import { ConsentRepository } from './repositories/consent';
@@ -33,6 +33,8 @@ export function openPersistence(file: string) {
       }
       verifyDatabaseFile(destination);
     },
+    /** Main-process-only transaction surface for scheduler infrastructure. */
+    _database: db as Db,
     close(): void { if (db.open) db.close(); },
   };
 }

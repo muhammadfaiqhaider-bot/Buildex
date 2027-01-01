@@ -44,7 +44,7 @@ describe('database', () => {
   });
   it('rolls back a failed migration and backs up first', () => {
     const raw = new Database(file);
-    expect(() => migrate(raw, file, [...migrations, { version: 5, name: 'bad', sql: 'CREATE TABLE t(a); nonsense;' }])).toThrow('failed');
+    expect(() => migrate(raw, file, [...migrations, { version: 6, name: 'bad', sql: 'CREATE TABLE t(a); nonsense;' }])).toThrow('failed');
     expect(raw.prepare(`SELECT 1 FROM sqlite_master WHERE name='t'`).get()).toBeUndefined();
     expect(readdirSync(dir).some((f) => f.includes('pre-migration'))).toBe(true);
     raw.close();

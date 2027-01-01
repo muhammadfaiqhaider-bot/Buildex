@@ -71,4 +71,82 @@ CREATE INDEX idx_events_message ON message_events(message_id);
   { version: 4, name: 'settings', sql: `
 CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
 ` },
+  { version: 5, name: 'reliable_scheduling_queue', sql: `
+CREATE TABLE scheduled_jobs (
+  id TEXT PRIMARY KEY,
+  campaign_id TEXT NOT NULL UNIQUE REFERENCES campaigns(id) ON DELETE CASCADE,
+  execute_at TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'scheduled'
+    CHECK (status IN ('scheduled','processing','completed','cancelled','failed','expired')),
+  claimed_at TEXT,
+  claimed_by TEXT,
+  attempt_count INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX idx_scheduled_jobs_campaign ON scheduled_jobs(campaign_id);
+CREATE INDEX idx_scheduled_jobs_due ON scheduled_jobs(status, execute_at);
+
+CREATE TABLE message_queue (
+  id TEXT PRIMARY KEY,
+  campaign_id TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+  campaign_recipient_id TEXT NOT NULL UNIQUE REFERENCES campaign_recipients(id) ON DELETE CASCADE,
+  message_id TEXT UNIQUE REFERENCES messages(id) ON DELETE SET NULL,
+  status TEXT NOT NULL DEFAULT 'queued'
+    CHECK (status IN ('queued','sending','sent','failed','cancelled','skipped','expired')),
+  scheduled_at TEXT,
+  dispatch_started_at TEXT,
+  dispatch_completed_at TEXT,
+  attempt_count INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at TEXT,
+  idempotency_key TEXT NOT NULL UNIQUE,
+  last_error TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX idx_message_queue_recipient ON message_queue(campaign_recipient_id);
+CREATE INDEX idx_message_queue_due ON message_queue(status, next_attempt_at);
+
+CREATE TABLE message_attempts (
+  id TEXT PRIMARY KEY,
+  message_queue_id TEXT NOT NULL REFERENCES message_queue(id) ON DELETE CASCADE,
+  provider TEXT NOT NULL,
+  provider_message_id TEXT,
+  status TEXT NOT NULL CHECK (status IN ('started','submitted','failed','expired')),
+  error_code TEXT,
+  error_message TEXT,
+  started_at TEXT NOT NULL,
+  completed_at TEXT
+);
+CREATE INDEX idx_message_attempts_queue ON message_attempts(message_queue_id, started_at);
+
+CREATE TABLE message_audit_logs (
+  id TEXT PRIMARY KEY,
+  campaign_id TEXT,
+  message_queue_id TEXT,
+  action TEXT NOT NULL,
+  details TEXT,
+  occurred_at TEXT NOT NULL
+);
+CREATE INDEX idx_audit_campaign ON message_audit_logs(campaign_id, occurred_at);
+CREATE INDEX idx_audit_queue ON message_audit_logs(message_queue_id, occurred_at);
+
+CREATE TABLE sending_settings (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  max_concurrency INTEGER NOT NULL DEFAULT 2,
+  min_interval_ms INTEGER NOT NULL DEFAULT 3000,
+  pacing_min_ms INTEGER NOT NULL DEFAULT 3000,
+  pacing_max_ms INTEGER NOT NULL DEFAULT 7000,
+  max_retries INTEGER NOT NULL DEFAULT 3,
+  retry_backoff_ms INTEGER NOT NULL DEFAULT 30000,
+  sending_window_start TEXT,
+  sending_window_end TEXT,
+  global_paused INTEGER NOT NULL DEFAULT 0,
+  max_recipients_per_campaign INTEGER NOT NULL DEFAULT 500,
+  max_messages_per_campaign INTEGER NOT NULL DEFAULT 500,
+  updated_at TEXT NOT NULL
+);
+INSERT INTO sending_settings (id, updated_at) VALUES (1, strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+` },
 ];

@@ -32,9 +32,14 @@ export type IpcChannel =
   | 'buildex:whatsapp:status'
   | 'buildex:whatsapp:connect'
   | 'buildex:whatsapp:disconnect';
+  | 'buildex:whatsapp:refresh';
   | 'buildex:database:backup'
   | 'buildex:database:integrity';
   | 'buildex:database:restore';
+  | 'buildex:queue:status'
+  | 'buildex:queue:settings'
+  | 'buildex:queue:pause'
+  | 'buildex:queue:resume';
 
 export interface BuildexApi {
   invoke<T>(channel: IpcChannel, payload?: unknown): Promise<Result<T>>;

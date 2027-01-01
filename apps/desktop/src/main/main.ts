@@ -6,10 +6,12 @@ import { createMessagingProvider } from './messaging/provider';
 import { CampaignProcessor } from './jobs/campaignProcessor';
 import { CampaignScheduler } from './scheduler/campaignScheduler';
 import { CredentialStore } from './security/credentialStore';
+import { ReliableJobManager } from './jobs/reliableJobManager';
 
 let mainWindow: BrowserWindow | null = null;
 let db: ReturnType<typeof openPersistence> | null = null;
 let scheduler: CampaignScheduler | null = null;
+let jobManager: ReliableJobManager | null = null;
 
 async function createWindow(): Promise<void> {
   mainWindow = new BrowserWindow({
@@ -48,11 +50,22 @@ app.on('ready', async () => {
   const provider = createMessagingProvider(
     join(app.getPath('userData'), 'baileys-auth'),
     credentialStore.load() || undefined,
+    (providerMessageId, status) => {
+      db!.messages.applyEvent({
+        provider: 'baileys',
+        providerEventId: `${providerMessageId}:${status}:${Date.now()}`,
+        providerMessageId,
+        status,
+        occurredAt: new Date().toISOString(),
+      });
+    },
   );
   const processor = new CampaignProcessor(db, provider);
   registerHandlers(db, provider, processor, credentialStore);
   scheduler = new CampaignScheduler(db, processor);
-  scheduler.start();
+  scheduler.stop();
+  jobManager = new ReliableJobManager(db, provider);
+  jobManager.start();
   await createWindow();
 });
 
@@ -62,6 +75,7 @@ app.on('activate', () => {
 
 app.on('before-quit', () => {
   scheduler?.stop();
+  jobManager?.stop();
 });
 
 app.on('will-quit', () => {

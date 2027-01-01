@@ -16,6 +16,12 @@ export function stepError(step: number, c: Campaign, recipients: number, now = D
   if (step === 0 && !c.name.trim()) return 'Enter a campaign name.';
   if (step === 1 && !recipients) return 'Choose a list with at least one consented contact.';
   if (step === 2 && !c.message.trim()) return 'Write a message.';
+  if (step === 2) {
+    const allowed = ['first_name', 'full_name', 'company_name', 'product_name', 'appointment_date', 'appointment_time', 'custom_field'];
+    const variables = [...c.message.matchAll(/\{\{([^}]+)\}\}/g)].map(match => match[1].trim());
+    const unknown = variables.find(variable => !allowed.includes(variable));
+    if (unknown) return `Unknown personalization variable: {{${unknown}}}.`;
+  }
   if (step === 3 && c.plannedAt && !(Date.parse(c.plannedAt) > now)) return 'Choose a time in the future.';
   return '';
 }

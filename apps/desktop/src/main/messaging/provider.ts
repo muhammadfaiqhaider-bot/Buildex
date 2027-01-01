@@ -1,3 +1,5 @@
+import { rmSync } from 'node:fs';
+
 export interface SendRequest {
   recipient: string;
   body: string;
@@ -32,9 +34,15 @@ export type WhatsAppConnectionStatus =
 export class MessagingProviderManager implements MessagingProvider {
   private active: MessagingProvider;
   private readonly sessionDir: string;
-  constructor(initial: MessagingProvider, sessionDir = '') {
+  private readonly onBaileysStatus?: (providerMessageId: string, status: 'sent' | 'delivered' | 'read' | 'failed') => void;
+  constructor(
+    initial: MessagingProvider,
+    sessionDir = '',
+    onBaileysStatus?: (providerMessageId: string, status: 'sent' | 'delivered' | 'read' | 'failed') => void,
+  ) {
     this.active = initial;
     this.sessionDir = sessionDir;
+    this.onBaileysStatus = onBaileysStatus;
   }
   get name(): string {
     return this.active.name;
@@ -43,10 +51,10 @@ export class MessagingProviderManager implements MessagingProvider {
     this.active = new WhatsAppCloudProvider(phoneNumberId, accessToken);
   }
   configureBaileys(sessionDir: string): void {
-    this.active = new BaileysMessagingProvider(sessionDir);
+    this.active = new BaileysMessagingProvider(sessionDir, this.onBaileysStatus);
   }
   useBaileys(): void {
-    this.active = new BaileysMessagingProvider(this.sessionDir);
+    this.active = new BaileysMessagingProvider(this.sessionDir, this.onBaileysStatus);
   }
   getBaileysStatus(): { status: WhatsAppConnectionStatus; qr: string | null } | null {
     return this.active instanceof BaileysMessagingProvider ? this.active.getStatus() : null;
@@ -58,6 +66,10 @@ export class MessagingProviderManager implements MessagingProvider {
   }
   async disconnectBaileys(): Promise<void> {
     if (this.active instanceof BaileysMessagingProvider) await this.active.disconnect();
+  }
+  async refreshBaileysQr(): Promise<{ status: WhatsAppConnectionStatus; qr: string | null }> {
+    if (this.active instanceof BaileysMessagingProvider) return this.active.refreshQr();
+    return { status: 'disconnected', qr: null };
   }
   useMock(): void {
     this.active = new MockMessagingProvider();
@@ -88,6 +100,18 @@ export class BaileysMessagingProvider implements MessagingProvider {
           qr?: string;
           lastDisconnect?: { error?: unknown };
         }) => void): void;
+        on(event: 'messages.update', listener: (updates: Array<{
+          key: { id?: string | null };
+          update: { status?: number };
+        }>) => void): void;
+        on(event: 'message-receipt.update', listener: (updates: Array<{
+          key: { id?: string | null };
+          receipt: {
+            receiptTimestamp?: number;
+            readTimestamp?: number;
+            playedTimestamp?: number;
+          };
+        }>) => void): void;
       };
       sendMessage(jid: string, content: { text: string }): Promise<{ key?: { id?: string } }>;
       logout(): Promise<void>;
@@ -98,9 +122,12 @@ export class BaileysMessagingProvider implements MessagingProvider {
     private reconnectTimer: NodeJS.Timeout | null = null;
     private reconnectAttempts = 0;
     private readonly sessionDir: string;
+    private readonly onStatus?: (providerMessageId: string, status: 'sent' | 'delivered' | 'read' | 'failed') => void;
+    private intentionalClose = false;
 
-    constructor(sessionDir: string) {
+    constructor(sessionDir: string, onStatus?: (providerMessageId: string, status: 'sent' | 'delivered' | 'read' | 'failed') => void) {
       this.sessionDir = sessionDir;
+      this.onStatus = onStatus;
     }
 
     getStatus(): { status: WhatsAppConnectionStatus; qr: string | null } {
@@ -109,6 +136,7 @@ export class BaileysMessagingProvider implements MessagingProvider {
 
     async connect(): Promise<void> {
       if (this.status === 'connected' || this.status === 'connecting' || this.status === 'qr') return;
+      this.intentionalClose = false;
       this.status = 'connecting';
       const [{ default: makeWASocket, useMultiFileAuthState, DisconnectReason, jidNormalizedUser }, QRCode] =
         await Promise.all([
@@ -122,6 +150,29 @@ export class BaileysMessagingProvider implements MessagingProvider {
         browser: ['BUILDEX', 'Desktop', '1.0.0'],
       }) as typeof this.socket;
       this.socket!.ev.on('creds.update', saveCreds);
+      this.socket!.ev.on('messages.update', (updates: Array<{
+        key: { id?: string | null };
+        update: { status?: number };
+      }>) => {
+        for (const item of updates) {
+          if (!item.key.id) continue;
+          const status = item.update.status;
+          if (status === 2) this.onStatus?.(item.key.id, 'sent');
+          else if (status === 3) this.onStatus?.(item.key.id, 'delivered');
+          else if (status === 4 || status === 5) this.onStatus?.(item.key.id, 'read');
+          else if (status === 0) this.onStatus?.(item.key.id, 'failed');
+        }
+      });
+      this.socket!.ev.on('message-receipt.update', (updates) => {
+        for (const item of updates) {
+          if (!item.key.id) continue;
+          if (item.receipt.readTimestamp || item.receipt.playedTimestamp) {
+            this.onStatus?.(item.key.id, 'read');
+          } else if (item.receipt.receiptTimestamp) {
+            this.onStatus?.(item.key.id, 'delivered');
+          }
+        }
+      });
       this.socket!.ev.on('connection.update', async (update: {
         connection?: 'open' | 'close';
         qr?: string;
@@ -129,7 +180,8 @@ export class BaileysMessagingProvider implements MessagingProvider {
       }) => {
         if (update.qr) {
           this.status = 'qr';
-          this.qr = await QRCode.toDataURL(update.qr, { margin: 1, width: 320 });
+          const qrApi = (QRCode as unknown as { default?: typeof QRCode }).default ?? QRCode;
+          this.qr = await qrApi.toDataURL(update.qr, { margin: 1, width: 320 });
         }
         if (update.connection === 'open') {
           this.status = 'connected';
@@ -139,6 +191,10 @@ export class BaileysMessagingProvider implements MessagingProvider {
         if (update.connection === 'close') {
           this.status = 'disconnected';
           this.qr = null;
+          if (this.intentionalClose) {
+            this.intentionalClose = false;
+            return;
+          }
           const error = update.lastDisconnect?.error as { output?: { statusCode?: number } } | undefined;
           if (error?.output?.statusCode === DisconnectReason.loggedOut) {
             this.status = 'logged_out';
@@ -154,6 +210,7 @@ export class BaileysMessagingProvider implements MessagingProvider {
     }
 
     async disconnect(): Promise<void> {
+      this.intentionalClose = true;
       if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
       if (this.socket) {
@@ -162,6 +219,22 @@ export class BaileysMessagingProvider implements MessagingProvider {
       }
       this.status = 'disconnected';
       this.qr = null;
+    }
+
+    async refreshQr(): Promise<{ status: WhatsAppConnectionStatus; qr: string | null }> {
+      if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+      if (this.socket) {
+        this.intentionalClose = true;
+        this.socket.end(new Error('Refreshing QR code'));
+        this.socket = null;
+      }
+      rmSync(this.sessionDir, { recursive: true, force: true });
+      this.status = 'disconnected';
+      this.qr = null;
+      this.intentionalClose = false;
+      await this.connect();
+      return this.getStatus();
     }
 
     async send(request: SendRequest): Promise<ProviderResult> {
@@ -255,11 +328,12 @@ export class WhatsAppCloudProvider implements MessagingProvider {
 export function createMessagingProvider(
   sessionDir: string,
   credentials?: { phoneNumberId: string; accessToken: string },
+  onBaileysStatus?: (providerMessageId: string, status: 'sent' | 'delivered' | 'read' | 'failed') => void,
 ): MessagingProviderManager {
   const phoneNumberId = credentials?.phoneNumberId || process.env.WHATSAPP_PHONE_NUMBER_ID;
   const accessToken = credentials?.accessToken || process.env.WHATSAPP_ACCESS_TOKEN;
   if (phoneNumberId && accessToken) {
-    return new MessagingProviderManager(new WhatsAppCloudProvider(phoneNumberId, accessToken), sessionDir);
+    return new MessagingProviderManager(new WhatsAppCloudProvider(phoneNumberId, accessToken), sessionDir, onBaileysStatus);
   }
-  return new MessagingProviderManager(new BaileysMessagingProvider(sessionDir), sessionDir);
+  return new MessagingProviderManager(new BaileysMessagingProvider(sessionDir, onBaileysStatus), sessionDir, onBaileysStatus);
 }

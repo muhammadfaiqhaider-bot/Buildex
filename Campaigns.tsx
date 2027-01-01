@@ -126,11 +126,19 @@ export default function Campaigns({ contacts, api = demoCampaigns, listApi = dem
       </>)}
       {step === 3 && (<>
         <label>Planned send time (optional)<input type="datetime-local" value={draft.plannedAt} onChange={e => set({ plannedAt: e.target.value })} /></label>
-        <p className="muted">This only records your plan. Nothing is scheduled until the backend supports it.</p>
+        <p className="muted">A planned time creates a persistent scheduled campaign. It will not send immediately.</p>
       </>)}
       {step === 4 && (<>
         <p><strong>{draft.name}</strong> to {list?.name}: {recipients.length} consented recipients</p>
-        <div className="bubble">{draft.message.replaceAll('{name}', recipients[0]?.name ?? '{name}')}</div>
+        <div className="bubble">{draft.message
+          .replaceAll('{{first_name}}', recipients[0]?.name.split(' ')[0] ?? 'Customer')
+          .replaceAll('{{full_name}}', recipients[0]?.name ?? 'Customer')
+          .replaceAll('{{company_name}}', 'Your company')
+          .replaceAll('{{product_name}}', 'Our product')
+          .replaceAll('{{appointment_date}}', 'Your appointment date')
+          .replaceAll('{{appointment_time}}', 'Your appointment time')
+          .replaceAll('{{custom_field}}', 'Your message')
+          .replaceAll('{name}', recipients[0]?.name ?? 'Customer')}</div>
         <p className="muted">{window.buildex ? 'Mock or configured provider status is shown in Settings.' : 'Browser demo: no real messages can be sent.'}</p>
       </>)}
       <p className="error" role="alert">{error}</p>
@@ -141,7 +149,7 @@ export default function Campaigns({ contacts, api = demoCampaigns, listApi = dem
           ? <button className="primary" onClick={next}>Continue</button>
           : <>
               <button onClick={save}>Save draft</button>
-              {window.buildex && 'start' in api && <button className="primary" onClick={startNow}>Start now</button>}
+              {window.buildex && 'start' in api && !draft.plannedAt && <button className="primary" onClick={startNow}>Start now</button>}
             </>}
       </div>
     </Panel>

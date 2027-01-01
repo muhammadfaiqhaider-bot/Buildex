@@ -10,6 +10,14 @@ export default function Settings({ dark, setDark }: { dark: boolean; setDark: (v
   const [whatsappStatus, setWhatsappStatus] = useState('disconnected');
   const [qr, setQr] = useState<string | null>(null);
   const [databaseNotice, setDatabaseNotice] = useState('');
+  const [queuePaused, setQueuePaused] = useState(false);
+  const [queueNotice, setQueueNotice] = useState('');
+  const [maxConcurrency, setMaxConcurrency] = useState('2');
+  const [minInterval, setMinInterval] = useState('3000');
+  const [pacingMin, setPacingMin] = useState('3000');
+  const [pacingMax, setPacingMax] = useState('7000');
+  const [maxRetries, setMaxRetries] = useState('3');
+  const [retryBackoff, setRetryBackoff] = useState('30000');
   useEffect(() => {
     if (!window.buildex) { setProvider('Browser demo'); return; }
     void window.buildex.invoke<{ provider: string; configured: boolean }>('buildex:provider:status').then(r =>
@@ -21,6 +29,32 @@ export default function Settings({ dark, setDark }: { dark: boolean; setDark: (v
     void window.buildex.invoke<{ status: string; qr: string | null }>('buildex:whatsapp:status').then(r => {
       if (r.ok) { setWhatsappStatus(r.data.status); setQr(r.data.qr); }
     });
+    void window.buildex.invoke<{ settings: {
+      maxConcurrency: number; minIntervalMs: number; pacingMinMs: number; pacingMaxMs: number;
+      maxRetries: number; retryBackoffMs: number; globalPaused: number;
+    } }>('buildex:queue:status').then(r => {
+      if (!r.ok) return;
+      const s = r.data.settings;
+      setQueuePaused(Boolean(s.globalPaused));
+      setMaxConcurrency(String(s.maxConcurrency));
+      setMinInterval(String(s.minIntervalMs));
+      setPacingMin(String(s.pacingMinMs));
+      setPacingMax(String(s.pacingMaxMs));
+      setMaxRetries(String(s.maxRetries));
+      setRetryBackoff(String(s.retryBackoffMs));
+    });
+  }, []);
+  useEffect(() => {
+    if (!window.buildex) return;
+    const interval = window.setInterval(() => {
+      void window.buildex!.invoke<{ status: string; qr: string | null }>('buildex:whatsapp:status').then(r => {
+        if (r.ok) {
+          setWhatsappStatus(r.data.status);
+          setQr(r.data.qr);
+        }
+      });
+    }, 750);
+    return () => window.clearInterval(interval);
   }, []);
   async function refreshWhatsApp() {
     if (!window.buildex) return;
@@ -40,6 +74,13 @@ export default function Settings({ dark, setDark }: { dark: boolean; setDark: (v
     const response = await window.buildex.invoke<{ status: string; qr: string | null }>('buildex:whatsapp:disconnect');
     if (!response.ok) setProviderError(response.error.message);
     else { setWhatsappStatus(response.data.status); setQr(null); }
+  }
+  async function refreshQr() {
+    if (!window.buildex) return;
+    setProviderError('');
+    const response = await window.buildex.invoke<{ status: string; qr: string | null }>('buildex:whatsapp:refresh');
+    if (!response.ok) setProviderError(response.error.message);
+    else { setWhatsappStatus(response.data.status); setQr(response.data.qr); }
   }
   async function configureProvider() {
     setProviderError('');
@@ -81,6 +122,26 @@ export default function Settings({ dark, setDark }: { dark: boolean; setDark: (v
     if (!response.ok) setDatabaseNotice(response.error.message);
     else setDatabaseNotice(response.data ? 'Restoring database and restarting...' : 'Restore cancelled.');
   }
+  async function saveQueueSettings() {
+    if (!window.buildex) return;
+    setQueueNotice('');
+    const response = await window.buildex.invoke('buildex:queue:settings', {
+      maxConcurrency: Number(maxConcurrency),
+      minIntervalMs: Number(minInterval),
+      pacingMinMs: Number(pacingMin),
+      pacingMaxMs: Number(pacingMax),
+      maxRetries: Number(maxRetries),
+      retryBackoffMs: Number(retryBackoff),
+    });
+    if (!response.ok) setQueueNotice(response.error.message);
+    else setQueueNotice('Queue settings saved.');
+  }
+  async function toggleQueue() {
+    if (!window.buildex) return;
+    const channel = queuePaused ? 'buildex:queue:resume' : 'buildex:queue:pause';
+    const response = await window.buildex.invoke<{ paused: boolean }>(channel);
+    if (response.ok) { setQueuePaused(response.data.paused); setQueueNotice(response.data.paused ? 'Queue paused.' : 'Queue resumed.'); }
+  }
   return (<>
     <Panel title="Preferences">
       <label className="tools"><input type="checkbox" checked={dark} onChange={e => { setDark(e.target.checked); setSaved(true); }} />Dark theme</label>
@@ -92,9 +153,13 @@ export default function Settings({ dark, setDark }: { dark: boolean; setDark: (v
         <h3>Free WhatsApp Web connection (Baileys)</h3>
         <p className="muted">Unofficial integration. WhatsApp account restrictions may apply. No monthly API fee.</p>
         <p><strong>Status:</strong> {whatsappStatus}</p>
+        {whatsappStatus === 'connecting' && !qr && (
+          <p className="muted" role="status">Generating a new WhatsApp QR code. This can take a few seconds.</p>
+        )}
         {qr && <img src={qr} alt="Scan with WhatsApp Linked Devices" style={{ width: 320, maxWidth: '100%', background: '#fff', padding: 8 }} />}
         <div className="tools">
           <button className="primary" onClick={connectWhatsApp} disabled={whatsappStatus === 'connected' || whatsappStatus === 'connecting'}>Connect with QR</button>
+          <button onClick={refreshQr} disabled={whatsappStatus === 'connected'}>Refresh QR</button>
           <button onClick={disconnectWhatsApp} disabled={whatsappStatus === 'disconnected'}>Disconnect</button>
           <button onClick={refreshWhatsApp}>Refresh status</button>
         </div>
@@ -121,6 +186,22 @@ export default function Settings({ dark, setDark }: { dark: boolean; setDark: (v
       {window.buildex && <div className="tools">
         <button className="primary" onClick={backupDatabase}>Create database backup</button>
         <button onClick={restoreDatabase}>Restore database backup</button>
+      </div>}
+    </Panel>
+    <Panel title="Sending queue">
+      <p className="muted">These conservative controls pace dispatch reliability. They do not guarantee account safety.</p>
+      <div className="grid">
+        <label>Max concurrent sends<input type="number" min="1" max="10" value={maxConcurrency} onChange={e => setMaxConcurrency(e.target.value)} /></label>
+        <label>Minimum interval (ms)<input type="number" min="0" value={minInterval} onChange={e => setMinInterval(e.target.value)} /></label>
+        <label>Pacing minimum (ms)<input type="number" min="0" value={pacingMin} onChange={e => setPacingMin(e.target.value)} /></label>
+        <label>Pacing maximum (ms)<input type="number" min="0" value={pacingMax} onChange={e => setPacingMax(e.target.value)} /></label>
+        <label>Maximum retries<input type="number" min="0" max="10" value={maxRetries} onChange={e => setMaxRetries(e.target.value)} /></label>
+        <label>Retry backoff (ms)<input type="number" min="0" value={retryBackoff} onChange={e => setRetryBackoff(e.target.value)} /></label>
+      </div>
+      <p role="status" className={queueNotice.startsWith('Queue') ? 'muted' : 'error'}>{queueNotice}</p>
+      {window.buildex && <div className="tools">
+        <button className="primary" onClick={saveQueueSettings}>Save queue settings</button>
+        <button onClick={toggleQueue}>{queuePaused ? 'Resume queue' : 'Pause queue'}</button>
       </div>}
     </Panel>
   </>);

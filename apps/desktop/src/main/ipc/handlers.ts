@@ -8,6 +8,7 @@ import type { CredentialStore } from '../security/credentialStore';
 import { app, dialog } from 'electron';
 import { join } from 'node:path';
 import { restoreBackup } from '../../../../../src/database';
+import { randomUUID } from 'node:crypto';
 import { isRecord, optionalString, registerIpc, requireString } from '../security/ipc';
 
 export function registerHandlers(
@@ -122,12 +123,32 @@ export function registerHandlers(
     if (!isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid schedule.');
     const id = requireString(payload.id, 'Campaign ID');
     const scheduledAt = requireString(payload.scheduledAt, 'Schedule time', 50);
+    const executeAt = new Date(scheduledAt);
+    if (Number.isNaN(executeAt.getTime())) throw new PersistenceError('VALIDATION', 'The schedule time is invalid.');
+    if (executeAt.getTime() <= Date.now()) throw new PersistenceError('VALIDATION', 'Choose a schedule time in the future.');
+    const executeUtc = executeAt.toISOString();
     db.campaigns.snapshotRecipients(id);
-    return db.campaigns.setStatus(id, 'scheduled', scheduledAt);
+    const campaign = db.campaigns.setStatus(id, 'scheduled', executeUtc);
+    const now = new Date().toISOString();
+    db._database.prepare(`INSERT INTO scheduled_jobs
+      (id,campaign_id,execute_at,status,claimed_at,claimed_by,attempt_count,last_error,created_at,updated_at)
+      VALUES (?,?,?,'scheduled',NULL,NULL,0,NULL,?,?)
+      ON CONFLICT(campaign_id) DO UPDATE SET execute_at=excluded.execute_at,
+        status='scheduled', claimed_at=NULL, claimed_by=NULL, last_error=NULL, updated_at=excluded.updated_at`)
+      .run(randomUUID(), id, executeUtc, now, now);
+    return campaign;
   });
   registerIpc('buildex:campaigns:cancel', (payload) => {
     if (!isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid campaign request.');
-    return db.campaigns.setStatus(requireString(payload.id, 'Campaign ID'), 'cancelled');
+    const id = requireString(payload.id, 'Campaign ID');
+    const now = new Date().toISOString();
+    db._database.transaction(() => {
+      db._database.prepare(`UPDATE scheduled_jobs SET status='cancelled', updated_at=? WHERE campaign_id=?`)
+        .run(now, id);
+      db._database.prepare(`UPDATE message_queue SET status='cancelled', updated_at=? WHERE campaign_id=?`)
+        .run(now, id);
+    }).immediate();
+    return db.campaigns.setStatus(id, 'cancelled');
   });
   registerIpc('buildex:campaigns:start', async (payload) => {
     if (!isRecord(payload) || !processor) throw new PersistenceError('VALIDATION', 'Invalid campaign start request.');
@@ -227,6 +248,10 @@ export function registerHandlers(
     if ('disconnectBaileys' in provider) await provider.disconnectBaileys();
     return { status: 'disconnected', qr: null };
   });
+  registerIpc('buildex:whatsapp:refresh', async () => {
+    if ('refreshBaileysQr' in provider) return provider.refreshBaileysQr();
+    throw new PersistenceError('CONFLICT', 'Baileys is not the active provider.');
+  });
   registerIpc('buildex:database:backup', async () => {
     const result = await dialog.showSaveDialog({
       title: 'Backup Buildex database',
@@ -254,6 +279,53 @@ export function registerHandlers(
     app.relaunch();
     app.exit(0);
     return result.filePaths[0];
+  });
+  registerIpc('buildex:queue:status', () => ({
+    jobs: db._database.prepare(`SELECT status, COUNT(*) AS count FROM message_queue GROUP BY status`).all(),
+    scheduled: db._database.prepare(`SELECT COUNT(*) AS count FROM scheduled_jobs WHERE status='scheduled'`).get(),
+    nextScheduled: db._database.prepare(`SELECT execute_at AS executeAt FROM scheduled_jobs
+      WHERE status='scheduled' ORDER BY execute_at LIMIT 1`).get() ?? null,
+    settings: db._database.prepare(`SELECT max_concurrency AS maxConcurrency,
+      min_interval_ms AS minIntervalMs, pacing_min_ms AS pacingMinMs, pacing_max_ms AS pacingMaxMs,
+      max_retries AS maxRetries, retry_backoff_ms AS retryBackoffMs,
+      sending_window_start AS sendingWindowStart, sending_window_end AS sendingWindowEnd,
+      global_paused AS globalPaused, max_recipients_per_campaign AS maxRecipientsPerCampaign,
+      max_messages_per_campaign AS maxMessagesPerCampaign
+      FROM sending_settings WHERE id=1`).get(),
+  }));
+  registerIpc('buildex:queue:settings', (payload) => {
+    if (!isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid queue settings.');
+    const maxConcurrency = Number(payload.maxConcurrency);
+    const minIntervalMs = Number(payload.minIntervalMs);
+    const pacingMinMs = Number(payload.pacingMinMs);
+    const pacingMaxMs = Number(payload.pacingMaxMs);
+    const maxRetries = Number(payload.maxRetries);
+    const retryBackoffMs = Number(payload.retryBackoffMs);
+    if (![maxConcurrency, minIntervalMs, pacingMinMs, pacingMaxMs, maxRetries, retryBackoffMs].every(Number.isFinite)) {
+      throw new PersistenceError('VALIDATION', 'Queue settings must be numeric.');
+    }
+    if (maxConcurrency < 1 || maxConcurrency > 10 || minIntervalMs < 0 ||
+      pacingMinMs < 0 || pacingMaxMs < pacingMinMs || maxRetries < 0 || maxRetries > 10) {
+      throw new PersistenceError('VALIDATION', 'One or more queue settings are outside safe limits.');
+    }
+    db._database.prepare(`UPDATE sending_settings SET max_concurrency=?, min_interval_ms=?,
+      pacing_min_ms=?, pacing_max_ms=?, max_retries=?, retry_backoff_ms=?,
+      sending_window_start=?, sending_window_end=?, updated_at=? WHERE id=1`)
+      .run(maxConcurrency, minIntervalMs, pacingMinMs, pacingMaxMs, maxRetries, retryBackoffMs,
+        payload.sendingWindowStart ? String(payload.sendingWindowStart) : null,
+        payload.sendingWindowEnd ? String(payload.sendingWindowEnd) : null,
+        new Date().toISOString());
+    return { ok: true };
+  });
+  registerIpc('buildex:queue:pause', () => {
+    db._database.prepare(`UPDATE sending_settings SET global_paused=1, updated_at=? WHERE id=1`)
+      .run(new Date().toISOString());
+    return { paused: true };
+  });
+  registerIpc('buildex:queue:resume', () => {
+    db._database.prepare(`UPDATE sending_settings SET global_paused=0, updated_at=? WHERE id=1`)
+      .run(new Date().toISOString());
+    return { paused: false };
   });
   registerIpc('buildex:provider:webhook', (payload) => {
     if (!isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid provider webhook.');

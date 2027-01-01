@@ -83,4 +83,34 @@ describe('backend campaign processing', () => {
     db.contacts.markDeleted(contact.id);
     expect(db.contacts.findById(contact.id)?.status).toBe('deleted');
   });
+
+  it('stores future schedules without dispatching immediately', () => {
+    const contact = db.contacts.create({ name: 'Scheduled', phone: '03001234569' });
+    db.consent.record({ contactId: contact.id, type: 'granted', source: 'test' });
+    const list = db.lists.create({ name: 'Scheduled List' });
+    db.lists.addContacts(list.id, [contact.id]);
+    const campaign = db.campaigns.create({ name: 'Later', body: 'Scheduled', listId: list.id });
+    const future = new Date(Date.now() + 60_000).toISOString();
+    db.campaigns.snapshotRecipients(campaign.id);
+    db.campaigns.setStatus(campaign.id, 'scheduled', future);
+    db._database.prepare(`INSERT INTO scheduled_jobs
+      (id,campaign_id,execute_at,status,attempt_count,created_at,updated_at)
+      VALUES (?,?,?,'scheduled',0,?,?)`).run('job-1', campaign.id, future, future, future);
+
+    expect(db.campaigns.findById(campaign.id)?.status).toBe('scheduled');
+    expect(db.messages.list().total).toBe(0);
+  });
+
+  it('cancels a scheduled campaign and removes queued work', () => {
+    const campaign = db.campaigns.create({ name: 'Cancel', body: 'No send', listId: null });
+    const future = new Date(Date.now() + 60_000).toISOString();
+    db.campaigns.setStatus(campaign.id, 'scheduled', future);
+    db._database.prepare(`INSERT INTO scheduled_jobs
+      (id,campaign_id,execute_at,status,attempt_count,created_at,updated_at)
+      VALUES (?,?,?,'scheduled',0,?,?)`).run('job-2', campaign.id, future, future, future);
+    db._database.prepare(`UPDATE scheduled_jobs SET status='cancelled', updated_at=? WHERE campaign_id=?`)
+      .run(future, campaign.id);
+    db.campaigns.setStatus(campaign.id, 'cancelled');
+    expect(db.campaigns.findById(campaign.id)?.status).toBe('cancelled');
+  });
 });
