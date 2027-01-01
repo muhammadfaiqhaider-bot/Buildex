@@ -1,0 +1,176 @@
+import type { Persistence } from '../../../../../src';
+import { PersistenceError } from '../../../../../src/errors';
+import type { NewCampaign, NewConsentEvent, NewContact, NewList } from '../../../../../src/types';
+import type { MessagingProvider } from '../messaging/provider';
+import { isRecord, optionalString, registerIpc, requireString } from '../security/ipc';
+
+export function registerHandlers(db: Persistence, provider: MessagingProvider): void {
+  registerIpc('buildex:contacts:list', (payload) => {
+    if (payload !== undefined && !isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid contact filters.');
+    return db.contacts.search(payload as any);
+  });
+  registerIpc('buildex:contacts:get', (payload) => {
+    if (!isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid contact request.');
+    return db.contacts.findById(requireString(payload.id, 'Contact ID'));
+  });
+  registerIpc('buildex:contacts:save', (payload) => {
+    if (!isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid contact.');
+    const input: NewContact = {
+      name: requireString(payload.name, 'Name', 200),
+      phone: requireString(payload.phone, 'Phone', 50),
+      email: optionalString(payload.email),
+      company: optionalString(payload.company),
+      notes: optionalString(payload.notes),
+    };
+    return payload.id ? db.contacts.update(requireString(payload.id, 'Contact ID'), input) : db.contacts.create(input);
+  });
+  registerIpc('buildex:contacts:delete', (payload) => {
+    if (!isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid contact request.');
+    db.contacts.markDeleted(requireString(payload.id, 'Contact ID'));
+    return null;
+  });
+
+  registerIpc('buildex:lists:list', () => db.lists.list());
+  registerIpc('buildex:lists:save', (payload) => {
+    if (!isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid list.');
+    const input: NewList = {
+      name: requireString(payload.name, 'List name', 200),
+      description: optionalString(payload.description),
+    };
+    return payload.id
+      ? db.lists.update(requireString(payload.id, 'List ID'), input)
+      : db.lists.create(input);
+  });
+  registerIpc('buildex:lists:delete', (payload) => {
+    if (!isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid list request.');
+    db.lists.delete(requireString(payload.id, 'List ID'));
+    return null;
+  });
+  registerIpc('buildex:lists:members', (payload) => {
+    if (!isRecord(payload) || !Array.isArray(payload.contactIds)) throw new PersistenceError('VALIDATION', 'Invalid list members.');
+    const listId = requireString(payload.listId, 'List ID');
+    const ids = payload.contactIds.map((id) => requireString(id, 'Contact ID'));
+    if (payload.action === 'add') db.lists.addContacts(listId, ids);
+    else if (payload.action === 'remove') db.lists.removeContacts(listId, ids);
+    else throw new PersistenceError('VALIDATION', 'Invalid member action.');
+    return db.lists.findById(listId);
+  });
+
+  registerIpc('buildex:consent:record', (payload) => {
+    if (!isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid consent event.');
+    if (!['granted', 'revoked', 'opt_out', 'opt_in'].includes(String(payload.type))) {
+      throw new PersistenceError('VALIDATION', 'Invalid consent type.');
+    }
+    const input: NewConsentEvent = {
+      contactId: payload.contactId ? requireString(payload.contactId, 'Contact ID') : undefined,
+      phone: payload.phone ? requireString(payload.phone, 'Phone', 50) : undefined,
+      type: payload.type as NewConsentEvent['type'],
+      source: requireString(payload.source, 'Source', 200),
+      evidence: optionalString(payload.evidence),
+      reason: optionalString(payload.reason),
+      actor: optionalString(payload.actor),
+      occurredAt: payload.occurredAt ? requireString(payload.occurredAt, 'Consent date', 50) : undefined,
+    };
+    return db.consent.record(input);
+  });
+  registerIpc('buildex:consent:history', (payload) => {
+    if (!isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid consent request.');
+    return db.consent.history(requireString(payload.contactId, 'Contact ID'));
+  });
+  registerIpc('buildex:consent:eligibility', (payload) => {
+    if (!isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid eligibility request.');
+    return db.consent.isEligible(requireString(payload.contactId, 'Contact ID'));
+  });
+
+  registerIpc('buildex:campaigns:list', (payload) => {
+    if (payload !== undefined && !isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid campaign filters.');
+    return db.campaigns.list(payload as any);
+  });
+  registerIpc('buildex:campaigns:get', (payload) => {
+    if (!isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid campaign request.');
+    return db.campaigns.findById(requireString(payload.id, 'Campaign ID'));
+  });
+  registerIpc('buildex:campaigns:save', (payload) => {
+    if (!isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid campaign.');
+    const input: NewCampaign = {
+      name: requireString(payload.name, 'Campaign name', 200),
+      body: optionalString(payload.body),
+      templateName: optionalString(payload.templateName),
+      templateLanguage: optionalString(payload.templateLanguage),
+      listId: payload.listId ? requireString(payload.listId, 'List ID') : null,
+    };
+    return payload.id
+      ? db.campaigns.update(requireString(payload.id, 'Campaign ID'), input)
+      : db.campaigns.create(input);
+  });
+  registerIpc('buildex:campaigns:snapshot', (payload) => {
+    if (!isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid campaign request.');
+    return db.campaigns.snapshotRecipients(requireString(payload.id, 'Campaign ID'));
+  });
+  registerIpc('buildex:campaigns:schedule', (payload) => {
+    if (!isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid schedule.');
+    const id = requireString(payload.id, 'Campaign ID');
+    const scheduledAt = requireString(payload.scheduledAt, 'Schedule time', 50);
+    db.campaigns.snapshotRecipients(id);
+    return db.campaigns.setStatus(id, 'scheduled', scheduledAt);
+  });
+  registerIpc('buildex:campaigns:cancel', (payload) => {
+    if (!isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid campaign request.');
+    return db.campaigns.setStatus(requireString(payload.id, 'Campaign ID'), 'cancelled');
+  });
+
+  registerIpc('buildex:messages:list', (payload) => {
+    if (payload !== undefined && !isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid message filters.');
+    return db.messages.list(payload as any);
+  });
+  registerIpc('buildex:messages:activity', (payload) => {
+    if (!isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid activity request.');
+    return db.messages.statusCounts(requireString(payload.campaignId, 'Campaign ID'));
+  });
+  registerIpc('buildex:analytics:summary', () => ({
+    contacts: db.contacts.search().total,
+    lists: db.lists.list().length,
+    campaigns: db.campaigns.list().total,
+  }));
+  registerIpc('buildex:settings:list', () => {
+    const settings = db.settings.getAll();
+    return { ...settings, provider: provider.name };
+  });
+  registerIpc('buildex:settings:set', (payload) => {
+    if (!isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid setting.');
+    db.settings.set(requireString(payload.key, 'Setting name', 100), String(payload.value ?? ''));
+    return db.settings.getAll();
+  });
+  registerIpc('buildex:provider:webhook', (payload) => {
+    if (!isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid provider webhook.');
+    provider.applyWebhook(payload);
+    const changes = payload as {
+      entry?: Array<{ changes?: Array<{ value?: { statuses?: Array<{
+        id: string; status: 'sent' | 'delivered' | 'read' | 'failed';
+        timestamp?: string; errors?: Array<{ code?: number; title?: string }>;
+      }> } }> }>;
+    };
+    let applied = 0;
+    for (const entry of changes.entry ?? []) {
+      for (const change of entry.changes ?? []) {
+        for (const status of change.value?.statuses ?? []) {
+          const error = status.errors?.[0];
+          const occurredAt = status.timestamp
+            ? new Date(Number(status.timestamp) * 1000).toISOString()
+            : new Date().toISOString();
+          const result = db.messages.applyEvent({
+            provider: provider.name,
+            providerEventId: `${status.id}:${status.status}:${status.timestamp ?? ''}`,
+            providerMessageId: status.id,
+            status: status.status,
+            occurredAt,
+            failureCode: error ? String(error.code) : undefined,
+            failureMessage: error ? error.title : undefined,
+          });
+          if (result === 'applied') applied++;
+        }
+      }
+    }
+    return { applied };
+  });
+}

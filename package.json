@@ -1,11 +1,53 @@
 {
-  "name": "@buildex/persistence",
+  "name": "buildex-whatsapp",
   "version": "0.1.0",
   "private": true,
   "type": "commonjs",
-  "main": "dist/index.js",
-  "types": "dist/index.d.ts",
-  "scripts": { "typecheck": "tsc --noEmit -p .", "build": "tsc -p .", "test": "vitest run" },
-  "dependencies": { "better-sqlite3": "13.2.0" },
-  "devDependencies": { "@types/better-sqlite3": "9.6.0", "@types/node": "22.20.8", "typescript": "6.0.3", "vitest": "5.1.2" }
+  "main": "dist/main/index.cjs",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p .",
+    "build:persistence": "tsc -p .",
+    "build:main": "esbuild apps/desktop/src/main/main.ts --bundle --platform=node --format=cjs --external:electron --external:better-sqlite3 --outfile=dist/main/index.cjs",
+    "build:preload": "esbuild apps/desktop/src/preload/index.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist/preload/index.cjs",
+    "build:renderer": "vite build",
+    "build": "npm run build:persistence && npm run build:main && npm run build:preload && npm run build:renderer",
+    "dev": "npm run native:electron && concurrently -k \"vite --host 127.0.0.1\" \"npm run dev:electron\"",
+    "dev:electron": "npm run build:main && npm run build:preload && wait-on http://127.0.0.1:5173 && cross-env BUILDEX_DEV_SERVER=1 electron .",
+    "start": "npm run native:electron && npm run build && electron .",
+    "native:electron": "electron-rebuild -f -w better-sqlite3",
+    "native:node": "npm rebuild better-sqlite3",
+    "test": "npm run native:node && vitest run",
+    "test:watch": "vitest",
+    "package": "npm run build && electron-builder"
+  },
+  "dependencies": {
+    "better-sqlite3": "12.4.6",
+    "react": "^19.2.4",
+    "react-dom": "^19.2.4"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "9.6.0",
+    "@types/node": "22.20.8",
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^5.1.4",
+    "concurrently": "^9.2.1",
+    "cross-env": "^10.1.0",
+    "electron": "^39.2.7",
+    "electron-builder": "^26.0.12",
+    "esbuild": "^0.25.12",
+    "typescript": "6.0.3",
+    "vite": "^7.3.1",
+    "vitest": "5.1.2",
+    "wait-on": "^8.0.5"
+  },
+  "build": {
+    "appId": "com.buildex.whatsapp",
+    "productName": "Buildex WhatsApp",
+    "files": [
+      "dist/**/*",
+      "package.json"
+    ],
+    "directories": { "output": "release" }
+  }
 }

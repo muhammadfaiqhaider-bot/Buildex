@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { demoApi, type Api, type Contact } from './api';
+import { demoApi, electronApi, electronLists, loadElectronMessages, type Api, type Contact } from './api';
+import { electronCampaigns } from './campaignData';
 import Activity from './Activity';
 import Settings from './Settings';
 import { Analytics, Dashboard } from './Insights';
@@ -11,7 +12,7 @@ import './styles.css';
 const pages = ['Dashboard', 'Contacts', 'Lists and groups', 'Campaigns', 'Message activity', 'Analytics', 'Settings'] as const;
 type Page = (typeof pages)[number];
 
-export default function App({ api = demoApi }: { api?: Api }) {
+export default function App({ api = (window.buildex ? electronApi : demoApi) }: { api?: Api }) {
   const [page, setPage] = useState<Page>('Dashboard');
   const [dark, setDark] = useState(() => {
     try { const t = localStorage.getItem('theme'); if (t) return t === 'dark'; } catch { /* storage unavailable */ }
@@ -33,11 +34,15 @@ export default function App({ api = demoApi }: { api?: Api }) {
     switch (page) {
       case 'Dashboard': return <Dashboard list={list} go={setPage} />;
       case 'Contacts': return <Contacts api={api} contacts={list} reload={load} />;
-      case 'Campaigns': return <Campaigns contacts={list} />;
+      case 'Campaigns': return <Campaigns
+        contacts={list}
+        api={window.buildex ? electronCampaigns : undefined}
+        listApi={window.buildex ? electronLists : undefined}
+      />;
       case 'Analytics': return <Analytics list={list} />;
       case 'Settings': return <Settings dark={dark} setDark={setDark} />;
-      case 'Lists and groups': return <Lists contacts={list} />;
-      case 'Message activity': return <Activity />;
+      case 'Lists and groups': return <Lists contacts={list} api={window.buildex ? electronLists : undefined} />;
+      case 'Message activity': return <Activity load={window.buildex ? loadElectronMessages : undefined} />;
     }
   }
 

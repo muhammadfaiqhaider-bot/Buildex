@@ -1,19 +1,26 @@
 import { useEffect, useState } from 'react';
-import { demoLists, type Contact, type ContactList } from './api';
-import { STEPS, demoCampaigns, eligible, stepError, templates, type Campaign } from './campaignData';
+import { demoLists, electronLists, type Contact, type ContactList } from './api';
+import { STEPS, demoCampaigns, electronCampaigns, eligible, stepError, templates, type Campaign } from './campaignData';
 import { Empty, Modal, Panel } from './ui';
 
 const blank: Campaign = { id: '', name: '', listId: '', message: '', plannedAt: '', status: 'draft' };
 
-export default function Campaigns({ contacts }: { contacts: Contact[] }) {
-  const [items, setItems] = useState(demoCampaigns.list);
+export default function Campaigns({ contacts, api = demoCampaigns, listApi = demoLists }: {
+  contacts: Contact[];
+  api?: typeof demoCampaigns | typeof electronCampaigns;
+  listApi?: typeof demoLists;
+}) {
+  const [items, setItems] = useState<Campaign[]>([]);
   const [lists, setLists] = useState<ContactList[]>([]);
   const [draft, setDraft] = useState<Campaign | null>(null);
   const [step, setStep] = useState(0);
   const [error, setError] = useState('');
   const [doomed, setDoomed] = useState<Campaign | null>(null);
   const [notice, setNotice] = useState('');
-  useEffect(() => { void demoLists.list().then(r => { if (r.ok) setLists(r.data); }); }, []);
+  useEffect(() => {
+    void listApi.list().then(r => { if (r.ok) setLists(r.data); });
+    void Promise.resolve(api.list()).then(setItems).catch(e => setError(e.message));
+  }, [api, listApi]);
 
   const list = lists.find(l => l.id === draft?.listId);
   const recipients = eligible(contacts, list);
@@ -25,13 +32,19 @@ export default function Campaigns({ contacts }: { contacts: Contact[] }) {
     if (problem) return setError(problem);
     setError(''); setStep(step + 1);
   }
-  function save() {
+  async function save() {
     for (let i = 0; i < 4; i++) {
       const problem = stepError(i, draft!, recipients.length);
       if (problem) { setStep(i); return setError(problem); }
     }
-    demoCampaigns.save(draft!);
-    setItems(demoCampaigns.list()); setDraft(null); setNotice('Draft saved (demo data).');
+    try {
+      await Promise.resolve(api.save(draft!));
+      setItems(await Promise.resolve(api.list()));
+      setDraft(null);
+      setNotice(draft!.plannedAt ? 'Campaign scheduled.' : 'Campaign saved.');
+    } catch (e) {
+      setError((e as Error).message);
+    }
   }
 
   if (!draft) return (
@@ -54,7 +67,13 @@ export default function Campaigns({ contacts }: { contacts: Contact[] }) {
           <p>Delete “{doomed.name}”? This cannot be undone.</p>
           <div className="tools end">
             <button onClick={() => setDoomed(null)}>Cancel</button>
-            <button className="primary" onClick={() => { demoCampaigns.remove(doomed.id); setItems(demoCampaigns.list()); setDoomed(null); setNotice('Draft deleted.'); }}>Delete draft</button>
+            <button className="primary" onClick={() => {
+              void Promise.resolve(api.remove(doomed.id)).then(async () => {
+                setItems(await Promise.resolve(api.list()));
+                setDoomed(null);
+                setNotice('Campaign cancelled.');
+              }).catch(e => setError(e.message));
+            }}>Delete draft</button>
           </div>
         </Modal>
       )}

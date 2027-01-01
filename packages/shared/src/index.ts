@@ -1,0 +1,32 @@
+export type Result<T> =
+  | { ok: true; data: T }
+  | { ok: false; error: { code: string; message: string } };
+
+export type IpcChannel =
+  | 'buildex:contacts:list'
+  | 'buildex:contacts:get'
+  | 'buildex:contacts:save'
+  | 'buildex:contacts:delete'
+  | 'buildex:lists:list'
+  | 'buildex:lists:save'
+  | 'buildex:lists:delete'
+  | 'buildex:lists:members'
+  | 'buildex:consent:record'
+  | 'buildex:consent:history'
+  | 'buildex:consent:eligibility'
+  | 'buildex:campaigns:list'
+  | 'buildex:campaigns:get'
+  | 'buildex:campaigns:save'
+  | 'buildex:campaigns:schedule'
+  | 'buildex:campaigns:cancel'
+  | 'buildex:campaigns:snapshot'
+  | 'buildex:messages:list'
+  | 'buildex:messages:activity'
+  | 'buildex:analytics:summary'
+  | 'buildex:settings:list'
+  | 'buildex:settings:set'
+  | 'buildex:provider:webhook';
+
+export interface BuildexApi {
+  invoke<T>(channel: IpcChannel, payload?: unknown): Promise<Result<T>>;
+}

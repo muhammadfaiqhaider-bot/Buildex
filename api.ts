@@ -23,6 +23,62 @@ export const demoApi: Api = {
   },
 };
 
+declare global {
+  interface Window {
+    buildex?: {
+      invoke<T>(channel: import('./packages/shared/src').IpcChannel, payload?: unknown): Promise<Result<T>>;
+    };
+  }
+}
+
+/** Real Electron adapter. Uses demoApi only when the app is opened outside Electron. */
+export const electronApi: Api = {
+  async list() {
+    if (!window.buildex) return { ok: false, error: { code: 'UNAVAILABLE', message: 'Desktop app API is unavailable.' } };
+    const response = await window.buildex.invoke<{ items: Array<{ id: string; name: string; phoneE164: string; company: string | null }> }>('buildex:contacts:list');
+    if (!response.ok) return response;
+    const contacts = await Promise.all(response.data.items.map(async (row) => {
+      const eligibility = await window.buildex!.invoke<{ eligible: true } | { eligible: false; reason: string }>('buildex:consent:eligibility', { contactId: row.id });
+      const consent: Consent = eligibility.ok
+        ? (eligibility.data.eligible ? 'granted' : eligibility.data.reason === 'opted_out' ? 'opted_out' : 'unknown')
+        : 'unknown';
+      return { id: row.id, name: row.name, phone: row.phoneE164, tag: row.company || 'Retail', consent };
+    }));
+    return { ok: true, data: contacts };
+  },
+  async save(contact) {
+    if (!window.buildex) return { ok: false, error: { code: 'UNAVAILABLE', message: 'Desktop app API is unavailable.' } };
+    const response = await window.buildex.invoke<{ id: string; name: string; phoneE164: string; company: string | null }>('buildex:contacts:save', {
+      id: contact.id,
+      name: contact.name,
+      phone: contact.phone,
+      email: null,
+      company: contact.tag || null,
+      notes: null,
+    });
+    if (!response.ok) return response;
+    if (contact.consent === 'granted' || contact.consent === 'opted_out') {
+      const consent = await window.buildex.invoke('buildex:consent:record', {
+        contactId: response.data.id,
+        type: contact.consent === 'granted' ? 'granted' : 'opt_out',
+        source: 'desktop',
+        evidence: contact.consent === 'granted' ? 'User confirmed consent in Buildex' : null,
+      });
+      if (!consent.ok) return consent;
+    }
+    return {
+      ok: true,
+      data: {
+        id: response.data.id,
+        name: response.data.name,
+        phone: response.data.phoneE164,
+        tag: response.data.company || 'Retail',
+        consent: contact.consent,
+      },
+    };
+  },
+};
+
 export interface ContactList { id: string; name: string; memberIds: string[] }
 let lists: ContactList[] = [{ id: 'l1', name: 'Eid offers', memberIds: ['1', '2', '3'] }];
 const fail = (code: string, message: string) => ({ ok: false as const, error: { code, message } });
@@ -40,3 +96,74 @@ export const demoLists = {
   async remove(id: string): Promise<Result<null>> { lists = lists.filter(l => l.id !== id); return { ok: true, data: null }; },
 };
 export type ListsApi = typeof demoLists;
+
+export const electronLists: ListsApi = {
+  async list() {
+    if (!window.buildex) return { ok: false, error: { code: 'UNAVAILABLE', message: 'Desktop app API is unavailable.' } };
+    const response = await window.buildex.invoke<Array<{ id: string; name: string }>>('buildex:lists:list');
+    if (!response.ok) return response;
+    const lists = await Promise.all(response.data.map(async (list) => {
+      const members = await window.buildex!.invoke<{ items: Array<{ id: string }> }>('buildex:contacts:list', { listId: list.id });
+      return { id: list.id, name: list.name, memberIds: members.ok ? members.data.items.map(c => c.id) : [] };
+    }));
+    return { ok: true, data: lists };
+  },
+  async save(input) {
+    if (!window.buildex) return { ok: false, error: { code: 'UNAVAILABLE', message: 'Desktop app API is unavailable.' } };
+    const response = await window.buildex.invoke<{ id: string; name: string }>('buildex:lists:save', {
+      id: input.id,
+      name: input.name,
+    });
+    if (!response.ok) return response;
+    if (input.id) {
+      const current = await electronLists.list();
+      if (current.ok) {
+        const existing = current.data.find(l => l.id === input.id);
+        const existingIds = existing?.memberIds ?? [];
+        const added = input.memberIds.filter(id => !existingIds.includes(id));
+        const removed = existingIds.filter(id => !input.memberIds.includes(id));
+        if (added.length) {
+          await window.buildex.invoke('buildex:lists:members', { listId: input.id, action: 'add', contactIds: added });
+        }
+        if (removed.length) {
+          await window.buildex.invoke('buildex:lists:members', { listId: input.id, action: 'remove', contactIds: removed });
+        }
+      }
+    } else if (input.memberIds.length) {
+      await window.buildex.invoke('buildex:lists:members', {
+        listId: response.data.id,
+        action: 'add',
+        contactIds: input.memberIds,
+      });
+    }
+    return { ok: true, data: { id: response.data.id, name: response.data.name, memberIds: input.memberIds } };
+  },
+  async remove(id) {
+    if (!window.buildex) return { ok: false, error: { code: 'UNAVAILABLE', message: 'Desktop app API is unavailable.' } };
+    return window.buildex.invoke<null>('buildex:lists:delete', { id });
+  },
+};
+
+export async function loadElectronMessages(): Promise<Array<{
+  id: string;
+  contact: string;
+  campaign: string;
+  state: 'queued' | 'submitted' | 'sent' | 'delivered' | 'read' | 'failed';
+  at: string;
+}>> {
+  if (!window.buildex) return [];
+  const response = await window.buildex.invoke<{ items: Array<{
+    id: string;
+    contactId: string;
+    status: 'queued' | 'submitted' | 'sent' | 'delivered' | 'read' | 'failed';
+    createdAt: string;
+  }> }>('buildex:messages:list');
+  if (!response.ok) throw new Error(response.error.message);
+  return response.data.items.map(message => ({
+    id: message.id,
+    contact: message.contactId,
+    campaign: 'Campaign',
+    state: message.status,
+    at: message.createdAt,
+  }));
+}

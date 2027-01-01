@@ -30,3 +30,54 @@ export const demoCampaigns = {
   },
   remove(id: string) { campaigns = campaigns.filter(c => c.id !== id); },
 };
+
+export const electronCampaigns = {
+  list: async (): Promise<Campaign[]> => {
+    if (!window.buildex) return [];
+    const response = await window.buildex.invoke<{ items: Array<{
+      id: string; name: string; status: CampaignStatus; body: string | null;
+      listId: string | null; scheduledAt: string | null;
+    }> }>('buildex:campaigns:list');
+    if (!response.ok) throw new Error(response.error.message);
+    return response.data.items.map(c => ({
+      id: c.id,
+      name: c.name,
+      listId: c.listId || '',
+      message: c.body || '',
+      plannedAt: c.scheduledAt || '',
+      status: c.status,
+    }));
+  },
+  save: async (campaign: Campaign): Promise<Campaign> => {
+    if (!window.buildex) throw new Error('Desktop app API is unavailable.');
+    const response = await window.buildex.invoke<{
+      id: string; name: string; status: CampaignStatus; body: string | null;
+      listId: string | null; scheduledAt: string | null;
+    }>('buildex:campaigns:save', {
+      id: campaign.id || undefined,
+      name: campaign.name,
+      body: campaign.message,
+      listId: campaign.listId || null,
+    });
+    if (!response.ok) throw new Error(response.error.message);
+    if (campaign.plannedAt) {
+      await window.buildex.invoke('buildex:campaigns:schedule', {
+        id: response.data.id,
+        scheduledAt: campaign.plannedAt,
+      });
+    }
+    return {
+      id: response.data.id,
+      name: response.data.name,
+      listId: response.data.listId || '',
+      message: response.data.body || '',
+      plannedAt: campaign.plannedAt,
+      status: campaign.plannedAt ? 'scheduled' : 'draft',
+    };
+  },
+  remove: async (id: string): Promise<void> => {
+    if (!window.buildex) throw new Error('Desktop app API is unavailable.');
+    const response = await window.buildex.invoke('buildex:campaigns:cancel', { id });
+    if (!response.ok) throw new Error(response.error.message);
+  },
+};

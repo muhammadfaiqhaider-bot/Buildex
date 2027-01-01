@@ -1,52 +1,71 @@
-# @buildex/persistence (owner: MBR)
+# Buildex WhatsApp
 
-SQLite database, migrations and repositories for BUILDEX WHATSAPP.
+Buildex WhatsApp is an Electron desktop business messaging application with React, TypeScript,
+SQLite persistence, a secure typed IPC bridge, and a modular messaging provider.
 
-## Commands
-    npm install
-    npm run typecheck
-    npm test
-    npm run build
+## Development
 
-## Use from the Electron main process (Faiq)
-    import { openPersistence } from '@buildex/persistence';
-    const db = openPersistence(join(app.getPath('userData'), 'buildex.db'));
-    db.messages.recoverInterrupted();   // on startup, before sending
-    app.on('will-quit', () => db.close());
+```powershell
+npm install
+npm run dev
+```
 
-Never import this package in the renderer.
+The renderer runs on Vite at `127.0.0.1:5173`. Electron opens with Node integration disabled and
+context isolation enabled. The preload bridge exposes only named `buildex:*` IPC operations.
 
-## Send flow
-1. campaigns.snapshotRecipients(id)
-2. campaigns.setStatus(id, 'processing')
-3. messages.createQueued(recipientId, provider)
-4. messages.beginSend(messageId): stop if ok is false
-5. Call the provider, then markSubmitted or markFailed
-6. Feed delivery updates to messages.applyEvent
+## Build and run
 
-`unknown` means the app stopped mid-send. Do not resend; confirm with the provider, then
-markSubmitted or markFailed.
+```powershell
+npm run build
+npm start
+```
 
-## Rules
-- Consent belongs to the phone number. An opt-out survives delete and re-import.
-- Only an `opt_in` with evidence lifts an opt-out.
-- Errors are PersistenceError with code VALIDATION, DUPLICATE, NOT_FOUND, CONFLICT or STORAGE.
-  Map them to the shared result shape. Do not send `cause` to the renderer.
+The production build is in `dist/renderer`, `dist/main`, and `dist/preload`.
 
-## Backup and recovery
-- `await db.backup(path)` works while the app runs and checks the copy.
-- `restoreBackup(backup, dbFile)`: close the database first. The old database is kept.
-- A copy is made automatically before an existing database is migrated.
-- Backups and the database are NOT encrypted. No automatic schedule or cleanup yet.
+## Tests
 
-## Changes from the proposal (agree with Faiq)
-- Added `messages.send_started_at`, `beginSend`, `markSubmitted`, `markFailed`, `recoverInterrupted`.
-- `createQueued` returns `{ ok, message | reason }`.
-- Added `campaigns.setStatus` and `recipients`.
-- Migration SQL lives in `src/migrations.ts`, so no files need copying at build time.
-- `src/types.ts` is temporary until the types move to `packages/shared`.
+```powershell
+npm test
+npm run typecheck
+```
 
-## Not yet verified or built
-- Not run inside Electron or on Windows. better-sqlite3 must be rebuilt for Electron
-  (`@electron/rebuild`); tests need the plain Node build.
-- Contact import and export are not included.
+Tests use SQLite temporary directories and the mock messaging provider. They never send real
+WhatsApp messages.
+
+## Architecture
+
+- `src/` - MBR SQLite persistence, migrations and repositories.
+- `apps/desktop/src/main/` - Electron lifecycle, IPC handlers, services, jobs and scheduler.
+- `apps/desktop/src/preload/` - restricted Electron preload bridge.
+- `apps/desktop/src/renderer/` - Vite/React Electron entry.
+- `packages/shared/src/` - shared IPC operation names and result contracts.
+
+All persistence access happens in the main process. The renderer must not import Node or SQLite
+modules. Customer data and provider credentials are not returned as an arbitrary service API.
+
+## Messaging provider
+
+The default provider is `mock`. The UI and logs identify mock delivery clearly. Mock sends are
+not real WhatsApp deliveries.
+
+To enable the official WhatsApp Cloud API, set these environment variables before starting Electron:
+
+```text
+WHATSAPP_PHONE_NUMBER_ID=<your phone number ID>
+WHATSAPP_ACCESS_TOKEN=<your access token>
+```
+
+Credentials must not be added to source files or SQLite settings. The provider uses the official
+WhatsApp Graph API and does not use unofficial WhatsApp Web automation or browser scraping.
+
+## Scheduling limitations
+
+The desktop scheduler runs only while the application process is running. Scheduled campaigns do
+not execute while the app or computer is offline. A relaunch recovers interrupted send records,
+marks them `unknown`, and requires provider reconciliation instead of automatically resending.
+
+## Integration
+
+Use `window.buildex.invoke(channel, payload)` from renderer code. A complete operation list is
+defined in `packages/shared/src/index.ts`. Persistence should be accessed only through MBR's
+repository interfaces in `src/repositories`.
