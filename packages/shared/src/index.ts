@@ -18,6 +18,7 @@ export type IpcChannel =
   | 'buildex:campaigns:get'
   | 'buildex:campaigns:save'
   | 'buildex:campaigns:schedule'
+  | 'buildex:campaigns:start'
   | 'buildex:campaigns:cancel'
   | 'buildex:campaigns:snapshot'
   | 'buildex:messages:list'
@@ -26,6 +27,8 @@ export type IpcChannel =
   | 'buildex:settings:list'
   | 'buildex:settings:set'
   | 'buildex:provider:webhook';
+  | 'buildex:provider:status'
+  | 'buildex:provider:configure';
 
 export interface BuildexApi {
   invoke<T>(channel: IpcChannel, payload?: unknown): Promise<Result<T>>;

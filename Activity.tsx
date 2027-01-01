@@ -16,7 +16,7 @@ export default function Activity({ load = loadDemoMessages }: { load?: () => Pro
   const pages = Math.max(1, Math.ceil(found.length / 8));
   const pick = (set: (v: string) => void) => (e: { target: { value: string } }) => { set(e.target.value); setPage(0); };
   return (
-    <Panel title="Sample messages (demo, never sent)">
+    <Panel title={window.buildex ? 'Message activity' : 'Sample messages (demo, never sent)'}>
       <div className="tools">
         <select aria-label="Campaign" value={campaign} onChange={pick(setCampaign)}><option value="">All campaigns</option>{[...new Set(rows.map(m => m.campaign))].map(c => <option key={c}>{c}</option>)}</select>
         <select aria-label="Status" value={state} onChange={pick(setState)}><option value="">All statuses</option>{states.map(s => <option key={s}>{s}</option>)}</select>

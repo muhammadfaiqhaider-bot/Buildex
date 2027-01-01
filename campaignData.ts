@@ -80,4 +80,20 @@ export const electronCampaigns = {
     const response = await window.buildex.invoke('buildex:campaigns:cancel', { id });
     if (!response.ok) throw new Error(response.error.message);
   },
+  start: async (id: string): Promise<Campaign> => {
+    if (!window.buildex) throw new Error('Desktop app API is unavailable.');
+    const response = await window.buildex.invoke<{
+      id: string; name: string; status: CampaignStatus; body: string | null;
+      listId: string | null; scheduledAt: string | null;
+    }>('buildex:campaigns:start', { id });
+    if (!response.ok) throw new Error(response.error.message);
+    return {
+      id: response.data.id,
+      name: response.data.name,
+      listId: response.data.listId || '',
+      message: response.data.body || '',
+      plannedAt: response.data.scheduledAt || '',
+      status: response.data.status,
+    };
+  },
 };

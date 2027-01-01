@@ -5,6 +5,7 @@ import { registerHandlers } from './ipc/handlers';
 import { createMessagingProvider } from './messaging/provider';
 import { CampaignProcessor } from './jobs/campaignProcessor';
 import { CampaignScheduler } from './scheduler/campaignScheduler';
+import { CredentialStore } from './security/credentialStore';
 
 let mainWindow: BrowserWindow | null = null;
 let db: ReturnType<typeof openPersistence> | null = null;
@@ -43,9 +44,10 @@ app.on('ready', async () => {
   session.defaultSession.setPermissionCheckHandler(() => false);
 
   db = openPersistence(join(app.getPath('userData'), 'buildex.db'));
-  const provider = createMessagingProvider();
-  registerHandlers(db, provider);
+  const credentialStore = new CredentialStore();
+  const provider = createMessagingProvider(credentialStore.load() || undefined);
   const processor = new CampaignProcessor(db, provider);
+  registerHandlers(db, provider, processor, credentialStore);
   scheduler = new CampaignScheduler(db, processor);
   scheduler.start();
   await createWindow();

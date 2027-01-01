@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { openPersistence, type Persistence } from '../src';
 import { CampaignProcessor } from '../apps/desktop/src/main/jobs/campaignProcessor';
-import { MockMessagingProvider, WhatsAppCloudProvider } from '../apps/desktop/src/main/messaging/provider';
+import { MockMessagingProvider, MessagingProviderManager, WhatsAppCloudProvider } from '../apps/desktop/src/main/messaging/provider';
 import { requireString } from '../apps/desktop/src/main/security/ipc';
 
 let dir: string;
@@ -59,5 +59,28 @@ describe('backend campaign processing', () => {
   it('keeps real provider credentials out of persistence', () => {
     const provider = new WhatsAppCloudProvider('phone-id', 'test-secret');
     expect(provider.name).toBe('whatsapp');
+  });
+
+  it('switches a mock manager to the WhatsApp provider', () => {
+    const manager = new MessagingProviderManager(new MockMessagingProvider());
+    expect(manager.name).toBe('mock');
+    manager.configureWhatsApp('phone-id', 'test-secret');
+    expect(manager.name).toBe('whatsapp');
+  });
+
+  it('starts a draft campaign and deletes a contact', async () => {
+    const contact = db.contacts.create({ name: 'Start User', phone: '03001234568' });
+    db.consent.record({ contactId: contact.id, type: 'granted', source: 'test' });
+    const list = db.lists.create({ name: 'Start List' });
+    db.lists.addContacts(list.id, [contact.id]);
+    const campaign = db.campaigns.create({ name: 'Start Campaign', body: 'Hello', listId: list.id });
+
+    await new CampaignProcessor(db, new MockMessagingProvider()).process(campaign);
+
+    expect(db.campaigns.findById(campaign.id)?.status).toBe('completed');
+    expect(db.messages.list().total).toBe(1);
+
+    db.contacts.markDeleted(contact.id);
+    expect(db.contacts.findById(contact.id)?.status).toBe('deleted');
   });
 });

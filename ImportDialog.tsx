@@ -23,7 +23,7 @@ export default function ImportDialog({ api, contacts, onClose, onDone }: { api: 
       const r = await api.save({ name, phone, tag, consent: 'unknown' });
       if (r.ok) saved++;
     }
-    onDone(`Imported ${saved} contacts, ${rows.length - saved} not imported (demo data).`);
+    onDone(`Imported ${saved} contacts, ${rows.length - saved} not imported.`);
   }
 
   return (

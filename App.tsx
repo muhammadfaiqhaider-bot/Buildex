@@ -55,7 +55,7 @@ export default function App({ api = (window.buildex ? electronApi : demoApi) }: 
       <main>
         <header>
           <h1>{page}</h1>
-          <span className="demo">Demo data</span>
+          {!window.buildex && <span className="demo">Browser demo</span>}
           <button onClick={() => setDark(!dark)}>{dark ? 'Light theme' : 'Dark theme'}</button>
         </header>
         {error ? <div role="alert" className="panel error">{error} <button onClick={load}>Try again</button></div>

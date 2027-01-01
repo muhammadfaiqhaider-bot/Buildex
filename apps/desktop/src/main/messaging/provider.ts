@@ -22,6 +22,28 @@ export interface MessagingProvider {
   applyWebhook(payload: unknown): void;
 }
 
+export class MessagingProviderManager implements MessagingProvider {
+  private active: MessagingProvider;
+  constructor(initial: MessagingProvider) {
+    this.active = initial;
+  }
+  get name(): string {
+    return this.active.name;
+  }
+  configureWhatsApp(phoneNumberId: string, accessToken: string): void {
+    this.active = new WhatsAppCloudProvider(phoneNumberId, accessToken);
+  }
+  useMock(): void {
+    this.active = new MockMessagingProvider();
+  }
+  send(request: SendRequest): Promise<ProviderResult> {
+    return this.active.send(request);
+  }
+  applyWebhook(payload: unknown): void {
+    this.active.applyWebhook(payload);
+  }
+}
+
 export class MockMessagingProvider implements MessagingProvider {
   readonly name = 'mock';
   async send(request: SendRequest): Promise<ProviderSendResult> {
@@ -41,14 +63,14 @@ export class WhatsAppCloudProvider implements MessagingProvider {
         const body = request.templateName
           ? {
               messaging_product: 'whatsapp',
-              to: request.recipient,
+              to: request.recipient.replace(/\D/g, ''),
               type: 'template',
               template: { name: request.templateName, language: { code: request.templateLanguage || 'en' } },
             }
           : {
               messaging_product: 'whatsapp',
               recipient_type: 'individual',
-              to: request.recipient,
+              to: request.recipient.replace(/\D/g, ''),
               type: 'text',
               text: { body: request.body },
             };
@@ -67,7 +89,9 @@ export class WhatsAppCloudProvider implements MessagingProvider {
         last = {
           ok: false,
           code: String(payload.error?.code ?? response.status),
-          message: 'WhatsApp rejected the message.',
+          message: payload.error?.message
+            ? `WhatsApp rejected the message: ${payload.error.message}`
+            : `WhatsApp rejected the message (HTTP ${response.status}).`,
           retryable: response.status === 429 || response.status >= 500,
         };
         if (!last.retryable) break;
@@ -82,9 +106,11 @@ export class WhatsAppCloudProvider implements MessagingProvider {
   applyWebhook(_payload: unknown): void {}
 }
 
-export function createMessagingProvider(): MessagingProvider {
-  const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
-  const accessToken = process.env.WHATSAPP_ACCESS_TOKEN;
-  if (phoneNumberId && accessToken) return new WhatsAppCloudProvider(phoneNumberId, accessToken);
-  return new MockMessagingProvider();
+export function createMessagingProvider(credentials?: { phoneNumberId: string; accessToken: string }): MessagingProviderManager {
+  const phoneNumberId = credentials?.phoneNumberId || process.env.WHATSAPP_PHONE_NUMBER_ID;
+  const accessToken = credentials?.accessToken || process.env.WHATSAPP_ACCESS_TOKEN;
+  if (phoneNumberId && accessToken) {
+    return new MessagingProviderManager(new WhatsAppCloudProvider(phoneNumberId, accessToken));
+  }
+  return new MessagingProviderManager(new MockMessagingProvider());
 }

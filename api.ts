@@ -5,6 +5,7 @@ export type Result<T> = { ok: true; data: T } | { ok: false; error: { code: stri
 export interface Api {
   list(): Promise<Result<Contact[]>>;
   save(c: Omit<Contact, 'id'> & { id?: string }): Promise<Result<Contact>>;
+  remove?(id: string): Promise<Result<null>>;
 }
 const names = ['Ayesha Khan','Bilal Ahmed','Sana Malik','Usman Tariq','Hira Shah','Danish Ali','Maryam Iqbal','Hamza Raza','Zainab Noor','Omar Farooq','Nida Aslam','Fahad Mirza'];
 let rows: Contact[] = names.map((name, i) => ({
@@ -21,6 +22,7 @@ export const demoApi: Api = {
     rows = c.id ? rows.map(r => (r.id === c.id ? saved : r)) : [saved, ...rows];
     return { ok: true, data: saved };
   },
+  async remove(id) { rows = rows.filter(r => r.id !== id); return { ok: true, data: null }; },
 };
 
 declare global {
@@ -57,10 +59,10 @@ export const electronApi: Api = {
       notes: null,
     });
     if (!response.ok) return response;
-    if (contact.consent === 'granted' || contact.consent === 'opted_out') {
+    if (contact.consent === 'granted' || contact.consent === 'opted_out' || contact.consent === 'unknown') {
       const consent = await window.buildex.invoke('buildex:consent:record', {
         contactId: response.data.id,
-        type: contact.consent === 'granted' ? 'granted' : 'opt_out',
+        type: contact.consent === 'granted' ? 'granted' : contact.consent === 'opted_out' ? 'opt_out' : 'revoked',
         source: 'desktop',
         evidence: contact.consent === 'granted' ? 'User confirmed consent in Buildex' : null,
       });
@@ -76,6 +78,10 @@ export const electronApi: Api = {
         consent: contact.consent,
       },
     };
+  },
+  async remove(id) {
+    if (!window.buildex) return { ok: false, error: { code: 'UNAVAILABLE', message: 'Desktop app API is unavailable.' } };
+    return window.buildex.invoke<null>('buildex:contacts:delete', { id });
   },
 };
 
@@ -155,14 +161,16 @@ export async function loadElectronMessages(): Promise<Array<{
   const response = await window.buildex.invoke<{ items: Array<{
     id: string;
     contactId: string;
+    contactName?: string;
+    campaignName?: string;
     status: 'queued' | 'submitted' | 'sent' | 'delivered' | 'read' | 'failed';
     createdAt: string;
   }> }>('buildex:messages:list');
   if (!response.ok) throw new Error(response.error.message);
   return response.data.items.map(message => ({
     id: message.id,
-    contact: message.contactId,
-    campaign: 'Campaign',
+    contact: message.contactName || message.contactId,
+    campaign: message.campaignName || 'Campaign',
     state: message.status,
     at: message.createdAt,
   }));

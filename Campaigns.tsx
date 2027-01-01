@@ -7,7 +7,7 @@ const blank: Campaign = { id: '', name: '', listId: '', message: '', plannedAt: 
 
 export default function Campaigns({ contacts, api = demoCampaigns, listApi = demoLists }: {
   contacts: Contact[];
-  api?: typeof demoCampaigns | typeof electronCampaigns;
+  api?: (typeof demoCampaigns) | (typeof electronCampaigns);
   listApi?: typeof demoLists;
 }) {
   const [items, setItems] = useState<Campaign[]>([]);
@@ -42,6 +42,27 @@ export default function Campaigns({ contacts, api = demoCampaigns, listApi = dem
       setItems(await Promise.resolve(api.list()));
       setDraft(null);
       setNotice(draft!.plannedAt ? 'Campaign scheduled.' : 'Campaign saved.');
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  async function startNow() {
+    if (!draft) return;
+    for (let i = 0; i < 4; i++) {
+      const problem = stepError(i, draft, recipients.length);
+      if (problem) { setStep(i); setError(problem); return; }
+    }
+    try {
+      if (!('start' in api)) {
+        setError('Start processing is only available in the desktop app.');
+        return;
+      }
+      const saved = await Promise.resolve(api.save(draft));
+      const started = await api.start(saved.id);
+      setItems(await Promise.resolve(api.list()));
+      setDraft(null);
+      setNotice(`Campaign processing finished with status: ${started.status}.`);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -110,13 +131,18 @@ export default function Campaigns({ contacts, api = demoCampaigns, listApi = dem
       {step === 4 && (<>
         <p><strong>{draft.name}</strong> to {list?.name}: {recipients.length} consented recipients</p>
         <div className="bubble">{draft.message.replaceAll('{name}', recipients[0]?.name ?? '{name}')}</div>
-        <p className="muted">Sending is unavailable: no messaging provider is connected.</p>
+        <p className="muted">{window.buildex ? 'Mock or configured provider status is shown in Settings.' : 'Browser demo: no real messages can be sent.'}</p>
       </>)}
       <p className="error" role="alert">{error}</p>
       <div className="tools end">
         <button onClick={() => setDraft(null)}>Discard changes</button>
         <button disabled={step === 0} onClick={() => { setStep(step - 1); setError(''); }}>Back</button>
-        {step < 4 ? <button className="primary" onClick={next}>Continue</button> : <button className="primary" onClick={save}>Save draft</button>}
+        {step < 4
+          ? <button className="primary" onClick={next}>Continue</button>
+          : <>
+              <button onClick={save}>Save draft</button>
+              {window.buildex && 'start' in api && <button className="primary" onClick={startNow}>Start now</button>}
+            </>}
       </div>
     </Panel>
   );

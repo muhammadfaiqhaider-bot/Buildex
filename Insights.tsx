@@ -1,7 +1,9 @@
 import type { Contact } from './api';
-import { demoCampaigns } from './campaignData';
+import { loadElectronMessages } from './api';
+import { demoCampaigns, electronCampaigns, type Campaign } from './campaignData';
 import { demoMessages as msgs, states } from './messageData';
 import { ConsentBar, Empty, Panel } from './ui';
+import { useEffect, useState } from 'react';
 
 const Bars = ({ data }: { data: [string, number][] }) => {
   const max = Math.max(1, ...data.map(d => d[1]));
@@ -11,31 +13,46 @@ const count = (keys: string[]): [string, number][] => [...new Set(keys)].map(k =
 
 export function Dashboard({ list, go }: { list: Contact[]; go: (p: 'Campaigns' | 'Contacts' | 'Message activity') => void }) {
   const granted = list.filter(c => c.consent === 'granted').length;
-  const drafts = demoCampaigns.list();
+  const [campaigns, setCampaigns] = useState<Campaign[]>(demoCampaigns.list());
+  const [recent, setRecent] = useState(msgs);
+  useEffect(() => {
+    if (!window.buildex) return;
+    void electronCampaigns.list().then(setCampaigns).catch(() => setCampaigns([]));
+    void loadElectronMessages().then(rows => setRecent(rows)).catch(() => setRecent([]));
+  }, []);
+  const drafts = campaigns.filter(c => c.status === 'draft');
   return (<>
     <section className="hero">
       <p className="muted">Welcome back</p>
       <h2>{granted} of {list.length} contacts have consented</h2>
       <ConsentBar list={list} />
-      <div className="tools"><button className="primary" onClick={() => go('Campaigns')}>Draft a campaign</button><button onClick={() => go('Contacts')}>Manage contacts</button><button onClick={() => go('Message activity')}>View sample messages</button></div>
+      <div className="tools"><button className="primary" onClick={() => go('Campaigns')}>Create a campaign</button><button onClick={() => go('Contacts')}>Manage contacts</button><button onClick={() => go('Message activity')}>View message activity</button></div>
     </section>
     <dl className="metrics">{[['Contacts', list.length], ['Opted out', list.filter(c => c.consent === 'opted_out').length], ['Campaign drafts', drafts.length], ['Messages sent', 0]].map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
     <div className="grid">
       <Panel title="Campaign drafts">{drafts.length ? drafts.slice(0, 5).map(c => <p key={c.id}>{c.name}</p>) : <Empty title="No drafts yet">Draft a campaign to see it here.</Empty>}</Panel>
-      <Panel title="Recent sample activity (demo)">{msgs.slice(0, 5).map(m => <p key={m.id}>{m.contact}: <span className={`state ${m.state}`}>{m.state}</span></p>)}</Panel>
+      <Panel title={window.buildex ? 'Recent message activity' : 'Recent sample activity (demo)'}>{recent.slice(0, 5).map(m => <p key={m.id}>{m.contact}: <span className={`state ${m.state}`}>{m.state}</span></p>)}</Panel>
     </div>
   </>);
 }
 
 export function Analytics({ list }: { list: Contact[] }) {
+  const [rows, setRows] = useState(msgs);
+  useEffect(() => {
+    if (!window.buildex) return;
+    void loadElectronMessages().then(setRows).catch(() => setRows([]));
+  }, []);
+  const live = !!window.buildex;
   return (<>
-    <p className="muted">Charts marked demo use made-up figures. No provider is connected.</p>
+    {live
+      ? <p className="muted">Live data from the application database and messaging provider events.</p>
+      : <p className="muted">Browser demo charts use made-up figures. No provider is connected.</p>}
     <div className="grid">
-      <Panel title="Campaign performance: read (demo)"><Bars data={count(msgs.filter(m => m.state === 'read').map(m => m.campaign))} /></Panel>
-      <Panel title="Delivery status (demo)"><Bars data={states.map(s => [s, msgs.filter(m => m.state === s).length])} /></Panel>
-      <Panel title="Contact growth (demo)"><Bars data={[['Sep', 3], ['Oct', 5], ['Nov', 8], ['Dec', 12]]} /></Panel>
-      <Panel title="Activity over time (demo)"><Bars data={count(msgs.map(m => m.at)).reverse()} /></Panel>
-      <Panel title="Contacts by tag (demo contacts)"><Bars data={count(list.map(c => c.tag))} /></Panel>
+      <Panel title={live ? 'Campaign performance: read' : 'Campaign performance: read (demo)'}><Bars data={count(rows.filter(m => m.state === 'read').map(m => m.campaign))} /></Panel>
+      <Panel title={live ? 'Delivery status' : 'Delivery status (demo)'}><Bars data={states.map(s => [s, rows.filter(m => m.state === s).length])} /></Panel>
+      {!live && <Panel title="Contact growth (demo)"><Bars data={[['Sep', 3], ['Oct', 5], ['Nov', 8], ['Dec', 12]]} /></Panel>}
+      <Panel title={live ? 'Activity over time' : 'Activity over time (demo)'}><Bars data={count(rows.map(m => m.at)).reverse()} /></Panel>
+      <Panel title={live ? 'Contacts by tag' : 'Contacts by tag (demo)'}><Bars data={count(list.map(c => c.tag))} /></Panel>
     </div>
   </>);
 }

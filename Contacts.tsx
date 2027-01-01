@@ -52,7 +52,7 @@ export default function Contacts({ api, contacts, reload }: { api: Api; contacts
     if (!res.ok) return setError(res.error.message);
     await reload();
     setDraft(null);
-    setNotice(`Saved ${res.data.name} (demo data, clears on restart).`);
+    setNotice(`Saved ${res.data.name}.`);
   }
   const edit = (c: typeof blank & { id?: string }) => { setError(''); setNotice(''); setDraft(c); };
   const field = (k: 'name' | 'phone' | 'tag', label: string) => (
@@ -107,6 +107,16 @@ export default function Contacts({ api, contacts, reload }: { api: Api; contacts
             <p className="error" role="alert">{error}</p>
             <div className="tools end">
               <button type="button" onClick={() => setDraft(null)}>Cancel</button>
+              {draft.id && <button type="button" disabled={busy} onClick={async () => {
+                if (!api.remove) return setError('Deletion is unavailable.');
+                setBusy(true);
+                const res = await api.remove(draft.id!);
+                setBusy(false);
+                if (!res.ok) return setError(res.error.message);
+                await reload();
+                setDraft(null);
+                setNotice(`Deleted ${draft.name}.`);
+              }}>Delete contact</button>}
               <button className="primary" disabled={busy}>{busy ? 'Saving…' : 'Save contact'}</button>
             </div>
           </form>

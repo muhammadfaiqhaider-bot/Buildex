@@ -2,9 +2,17 @@ import type { Persistence } from '../../../../../src';
 import { PersistenceError } from '../../../../../src/errors';
 import type { NewCampaign, NewConsentEvent, NewContact, NewList } from '../../../../../src/types';
 import type { MessagingProvider } from '../messaging/provider';
+import type { CampaignProcessor } from '../jobs/campaignProcessor';
+import type { MessagingProviderManager } from '../messaging/provider';
+import type { CredentialStore } from '../security/credentialStore';
 import { isRecord, optionalString, registerIpc, requireString } from '../security/ipc';
 
-export function registerHandlers(db: Persistence, provider: MessagingProvider): void {
+export function registerHandlers(
+  db: Persistence,
+  provider: MessagingProvider & Partial<MessagingProviderManager>,
+  processor?: CampaignProcessor,
+  credentialStore?: CredentialStore,
+): void {
   registerIpc('buildex:contacts:list', (payload) => {
     if (payload !== undefined && !isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid contact filters.');
     return db.contacts.search(payload as any);
@@ -118,10 +126,41 @@ export function registerHandlers(db: Persistence, provider: MessagingProvider): 
     if (!isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid campaign request.');
     return db.campaigns.setStatus(requireString(payload.id, 'Campaign ID'), 'cancelled');
   });
+  registerIpc('buildex:campaigns:start', async (payload) => {
+    if (!isRecord(payload) || !processor) throw new PersistenceError('VALIDATION', 'Invalid campaign start request.');
+    const id = requireString(payload.id, 'Campaign ID');
+    const campaign = db.campaigns.findById(id);
+    if (!campaign) throw new PersistenceError('NOT_FOUND', 'Campaign not found.');
+    if (campaign.status !== 'draft' && campaign.status !== 'scheduled') {
+      throw new PersistenceError('CONFLICT', 'Only draft or scheduled campaigns can be started.');
+    }
+    await processor.process(campaign);
+    return db.campaigns.findById(id);
+  });
 
   registerIpc('buildex:messages:list', (payload) => {
     if (payload !== undefined && !isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid message filters.');
-    return db.messages.list(payload as any);
+    const page = db.messages.list(payload as any);
+    const campaigns = db.campaigns.list({ limit: 1000 }).items;
+    const items = page.items.map((message) => {
+      const contact = db.contacts.findById(message.contactId);
+      let campaignName = 'Direct message';
+      if (message.campaignRecipientId) {
+        for (const campaign of campaigns) {
+          if (db.campaigns.recipients(campaign.id).some((recipient) =>
+            recipient.id === message.campaignRecipientId)) {
+            campaignName = campaign.name;
+            break;
+          }
+        }
+      }
+      return {
+        ...message,
+        contactName: contact?.name ?? 'Unknown contact',
+        campaignName,
+      };
+    });
+    return { ...page, items };
   });
   registerIpc('buildex:messages:activity', (payload) => {
     if (!isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid activity request.');
@@ -140,6 +179,26 @@ export function registerHandlers(db: Persistence, provider: MessagingProvider): 
     if (!isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid setting.');
     db.settings.set(requireString(payload.key, 'Setting name', 100), String(payload.value ?? ''));
     return db.settings.getAll();
+  });
+  registerIpc('buildex:provider:status', () => ({
+    provider: provider.name,
+    configured: provider.name === 'whatsapp',
+  }));
+  registerIpc('buildex:provider:configure', (payload) => {
+    if (!isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid provider configuration.');
+    if (payload.action === 'clear') {
+      credentialStore?.clear();
+      if ('useMock' in provider && typeof provider.useMock === 'function') provider.useMock();
+      return { provider: 'mock', configured: false };
+    }
+    if (payload.action !== 'configure') throw new PersistenceError('VALIDATION', 'Invalid provider action.');
+    const phoneNumberId = requireString(payload.phoneNumberId, 'Phone number ID', 100);
+    const accessToken = requireString(payload.accessToken, 'Access token', 2000);
+    credentialStore?.save({ phoneNumberId, accessToken });
+    if ('configureWhatsApp' in provider && typeof provider.configureWhatsApp === 'function') {
+      provider.configureWhatsApp(phoneNumberId, accessToken);
+    }
+    return { provider: 'whatsapp', configured: true };
   });
   registerIpc('buildex:provider:webhook', (payload) => {
     if (!isRecord(payload)) throw new PersistenceError('VALIDATION', 'Invalid provider webhook.');

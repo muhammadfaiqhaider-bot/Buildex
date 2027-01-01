@@ -11,7 +11,12 @@ export class CampaignProcessor {
     if (this.running) return;
     this.running = true;
     try {
-      const summary = this.db.campaigns.snapshotRecipients(campaign.id);
+      const summary = campaign.status === 'draft' || campaign.status === 'scheduled'
+        ? this.db.campaigns.snapshotRecipients(campaign.id)
+        : this.db.campaigns.recipients(campaign.id).reduce((s, r) => ({
+            pending: s.pending + (r.state === 'pending' || r.state === 'queued' ? 1 : 0),
+            skipped: s.skipped + (r.state === 'skipped' ? 1 : 0),
+          }), { pending: 0, skipped: 0 });
       if (summary.pending === 0) {
         this.db.campaigns.setStatus(campaign.id, 'processing');
         this.db.campaigns.setStatus(campaign.id, 'completed');
