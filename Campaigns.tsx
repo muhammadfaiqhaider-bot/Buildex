@@ -1,0 +1,104 @@
+import { useEffect, useState } from 'react';
+import { demoLists, type Contact, type ContactList } from './api';
+import { STEPS, demoCampaigns, eligible, stepError, templates, type Campaign } from './campaignData';
+import { Empty, Modal, Panel } from './ui';
+
+const blank: Campaign = { id: '', name: '', listId: '', message: '', plannedAt: '', status: 'draft' };
+
+export default function Campaigns({ contacts }: { contacts: Contact[] }) {
+  const [items, setItems] = useState(demoCampaigns.list);
+  const [lists, setLists] = useState<ContactList[]>([]);
+  const [draft, setDraft] = useState<Campaign | null>(null);
+  const [step, setStep] = useState(0);
+  const [error, setError] = useState('');
+  const [doomed, setDoomed] = useState<Campaign | null>(null);
+  const [notice, setNotice] = useState('');
+  useEffect(() => { void demoLists.list().then(r => { if (r.ok) setLists(r.data); }); }, []);
+
+  const list = lists.find(l => l.id === draft?.listId);
+  const recipients = eligible(contacts, list);
+  const set = (patch: Partial<Campaign>) => { setDraft({ ...draft!, ...patch }); setError(''); };
+  const open = (c: Campaign) => { setDraft(c); setStep(0); setError(''); setNotice(''); };
+
+  function next() {
+    const problem = stepError(step, draft!, recipients.length);
+    if (problem) return setError(problem);
+    setError(''); setStep(step + 1);
+  }
+  function save() {
+    for (let i = 0; i < 4; i++) {
+      const problem = stepError(i, draft!, recipients.length);
+      if (problem) { setStep(i); return setError(problem); }
+    }
+    demoCampaigns.save(draft!);
+    setItems(demoCampaigns.list()); setDraft(null); setNotice('Draft saved (demo data).');
+  }
+
+  if (!draft) return (
+    <section className="panel">
+      <div className="tools"><h2>Your campaigns</h2><button className="primary" onClick={() => open(blank)}>New campaign</button></div>
+      <p role="status">{notice}</p>
+      {!items.length ? <Empty title="No campaigns yet">Choose New campaign to write your first draft.</Empty> : (
+        <div className="scroll"><table>
+          <thead><tr><th>Name</th><th>Status</th><th>Planned time</th><th><span className="sr">Actions</span></th></tr></thead>
+          <tbody>{items.map(c => (
+            <tr key={c.id}>
+              <td>{c.name}</td><td>{c.status}</td><td>{c.plannedAt ? new Date(c.plannedAt).toLocaleString() : 'Not set'}</td>
+              <td><button className="link" onClick={() => open(c)}>Edit</button> <button className="link" onClick={() => setDoomed(c)}>Delete</button></td>
+            </tr>
+          ))}</tbody>
+        </table></div>
+      )}
+      {doomed && (
+        <Modal title="Delete draft" onClose={() => setDoomed(null)}>
+          <p>Delete “{doomed.name}”? This cannot be undone.</p>
+          <div className="tools end">
+            <button onClick={() => setDoomed(null)}>Cancel</button>
+            <button className="primary" onClick={() => { demoCampaigns.remove(doomed.id); setItems(demoCampaigns.list()); setDoomed(null); setNotice('Draft deleted.'); }}>Delete draft</button>
+          </div>
+        </Modal>
+      )}
+    </section>
+  );
+
+  return (
+    <Panel title={draft.id ? 'Edit campaign' : 'New campaign'}>
+      <ol className="steps">{STEPS.map((s, i) => <li key={s} aria-current={i === step ? 'step' : undefined}>{s}</li>)}</ol>
+      {step === 0 && <label>Campaign name<input value={draft.name} onChange={e => set({ name: e.target.value })} /></label>}
+      {step === 1 && (<>
+        <label>Audience list
+          <select value={draft.listId} onChange={e => set({ listId: e.target.value })}>
+            <option value="">Choose a list</option>
+            {lists.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
+          </select>
+        </label>
+        {list && <p>{recipients.length} of {list.memberIds.length} members can receive it. The rest have not consented or have opted out.</p>}
+      </>)}
+      {step === 2 && (<>
+        <label>Start from a template (replaces the message)
+          <select value="" onChange={e => set({ message: e.target.value })}>
+            <option value="" disabled>Choose a template</option>
+            {templates.map(t => <option key={t.name} value={t.text}>{t.name}</option>)}
+          </select>
+        </label>
+        <label>Message<textarea rows={5} maxLength={1024} value={draft.message} onChange={e => set({ message: e.target.value })} /></label>
+        <p className="muted">{draft.message.length} of 1024 characters. Demo templates are not provider approved.</p>
+      </>)}
+      {step === 3 && (<>
+        <label>Planned send time (optional)<input type="datetime-local" value={draft.plannedAt} onChange={e => set({ plannedAt: e.target.value })} /></label>
+        <p className="muted">This only records your plan. Nothing is scheduled until the backend supports it.</p>
+      </>)}
+      {step === 4 && (<>
+        <p><strong>{draft.name}</strong> to {list?.name}: {recipients.length} consented recipients</p>
+        <div className="bubble">{draft.message.replaceAll('{name}', recipients[0]?.name ?? '{name}')}</div>
+        <p className="muted">Sending is unavailable: no messaging provider is connected.</p>
+      </>)}
+      <p className="error" role="alert">{error}</p>
+      <div className="tools end">
+        <button onClick={() => setDraft(null)}>Discard changes</button>
+        <button disabled={step === 0} onClick={() => { setStep(step - 1); setError(''); }}>Back</button>
+        {step < 4 ? <button className="primary" onClick={next}>Continue</button> : <button className="primary" onClick={save}>Save draft</button>}
+      </div>
+    </Panel>
+  );
+}
